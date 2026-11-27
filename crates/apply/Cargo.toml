@@ -1,0 +1,6 @@
+[package]
+name = "get-hired-apply"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

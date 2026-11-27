@@ -1,0 +1,6 @@
+[package]
+name = "get-hired-pipeline"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -1,0 +1,6 @@
+[package]
+name = "get-hired-outreach"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

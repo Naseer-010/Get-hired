@@ -1,0 +1,6 @@
+[package]
+name = "get-hired-plugin-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
