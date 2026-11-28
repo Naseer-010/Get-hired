@@ -1,10 +1,11 @@
 //! OpenAI-compatible LLM provider.
 //!
 //! Works with any OpenAI-compatible API endpoint including:
-//! - OpenAI (api.openai.com)
-//! - OpenRouter (openrouter.ai/api)
-//! - Ollama (localhost:11434)
-//! - Any other compatible endpoint
+//! - OpenAI (`https://api.openai.com/v1`)
+//! - OpenRouter (`https://openrouter.ai/api/v1`)
+//! - Gemini OpenAI-compat (`https://generativelanguage.googleapis.com/v1beta/openai`)
+//! - Ollama (`http://localhost:11434/v1`)
+//! - Any other OpenAI-compatible endpoint
 
 use async_trait::async_trait;
 use reqwest::Client;
@@ -28,14 +29,61 @@ impl OpenAiProvider {
         Ok(Self { client, config })
     }
 
-    fn base_url(&self) -> &str {
-        self.config.base_url.as_deref().unwrap_or("https://api.openai.com/v1")
+    /// Resolve effective base URL based on configured `base_url` or provider alias.
+    pub fn base_url(&self) -> String {
+        let raw = self.config.base_url.as_deref().unwrap_or_else(|| {
+            match self.config.provider.to_lowercase().as_str() {
+                "openrouter" => "https://openrouter.ai/api/v1",
+                "ollama" => "http://localhost:11434/v1",
+                "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai",
+                _ => "https://api.openai.com/v1",
+            }
+        });
+        raw.trim_end_matches('/').to_string()
     }
 
-    fn api_key(&self) -> anyhow::Result<String> {
-        self.config.api_key.clone()
-            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
-            .ok_or_else(|| anyhow::anyhow!("No API key configured. Set api_key in config or OPENAI_API_KEY env var"))
+    fn is_local_endpoint(&self) -> bool {
+        let base = self.base_url();
+        base.contains("localhost") || base.contains("127.0.0.1") || self.config.provider.eq_ignore_ascii_case("ollama")
+    }
+
+    fn api_key(&self) -> anyhow::Result<Option<String>> {
+        if let Some(ref key) = self.config.api_key {
+            if !key.trim().is_empty() {
+                return Ok(Some(key.clone()));
+            }
+        }
+
+        let env_var = match self.config.provider.to_lowercase().as_str() {
+            "openrouter" => "OPENROUTER_API_KEY",
+            "gemini" => "GEMINI_API_KEY",
+            _ => "OPENAI_API_KEY",
+        };
+
+        if let Ok(val) = std::env::var(env_var) {
+            if !val.trim().is_empty() {
+                return Ok(Some(val));
+            }
+        }
+
+        // Fallback to OPENAI_API_KEY even for custom base URLs
+        if env_var != "OPENAI_API_KEY" {
+            if let Ok(val) = std::env::var("OPENAI_API_KEY") {
+                if !val.trim().is_empty() {
+                    return Ok(Some(val));
+                }
+            }
+        }
+
+        if self.is_local_endpoint() {
+            return Ok(None);
+        }
+
+        anyhow::bail!(
+            "No API key configured for provider '{}'. Set api_key in config.toml or {} env var",
+            self.config.provider,
+            env_var
+        )
     }
 }
 
@@ -89,7 +137,7 @@ struct OaiEmbeddingRequest {
 struct OaiEmbeddingResponse {
     data: Vec<OaiEmbeddingData>,
     model: String,
-    usage: OaiUsage,
+    usage: Option<OaiUsage>,
 }
 
 #[derive(Deserialize)]
@@ -100,7 +148,7 @@ struct OaiEmbeddingData {
 #[async_trait]
 impl LlmProvider for OpenAiProvider {
     fn name(&self) -> &str {
-        "openai"
+        &self.config.provider
     }
 
     #[instrument(skip(self, request), fields(model = %self.config.model))]
@@ -108,16 +156,18 @@ impl LlmProvider for OpenAiProvider {
         let api_key = self.api_key()?;
         let url = format!("{}/chat/completions", self.base_url());
 
-        let messages: Vec<OaiMessage> = request.messages.iter().map(|m| {
-            OaiMessage {
+        let messages: Vec<OaiMessage> = request
+            .messages
+            .iter()
+            .map(|m| OaiMessage {
                 role: match m.role {
                     MessageRole::System => "system".to_string(),
                     MessageRole::User => "user".to_string(),
                     MessageRole::Assistant => "assistant".to_string(),
                 },
                 content: m.content.clone(),
-            }
-        }).collect();
+            })
+            .collect();
 
         let response_format = request.json_schema.as_ref().map(|schema| {
             serde_json::json!({
@@ -140,30 +190,40 @@ impl LlmProvider for OpenAiProvider {
 
         debug!("Sending completion request to {}", url);
 
-        let response = self.client
+        let mut req_builder = self
+            .client
             .post(&url)
-            .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
-            .json(&oai_request)
-            .send()
-            .await?;
+            .json(&oai_request);
+
+        if let Some(key) = api_key {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
+        }
+
+        let response = req_builder.send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("OpenAI API error ({}): {}", status, body);
+            anyhow::bail!("OpenAI-compatible API error ({}): {}", status, body);
         }
 
         let oai_response: OaiChatResponse = response.json().await?;
 
-        let choice = oai_response.choices.into_iter().next()
+        let choice = oai_response
+            .choices
+            .into_iter()
+            .next()
             .ok_or_else(|| anyhow::anyhow!("No choices in response"))?;
 
-        let usage = oai_response.usage.map(|u| TokenUsage {
-            prompt_tokens: u.prompt_tokens,
-            completion_tokens: u.completion_tokens,
-            total_tokens: u.total_tokens,
-        }).unwrap_or_default();
+        let usage = oai_response
+            .usage
+            .map(|u| TokenUsage {
+                prompt_tokens: u.prompt_tokens,
+                completion_tokens: u.completion_tokens,
+                total_tokens: u.total_tokens,
+            })
+            .unwrap_or_default();
 
         Ok(CompletionResponse {
             content: choice.message.content,
@@ -178,37 +238,47 @@ impl LlmProvider for OpenAiProvider {
         let api_key = self.api_key()?;
         let url = format!("{}/embeddings", self.base_url());
 
-        let model = request.model.unwrap_or_else(|| "text-embedding-3-small".to_string());
+        let model = request
+            .model
+            .unwrap_or_else(|| self.config.model.clone());
 
         let oai_request = OaiEmbeddingRequest {
             model: model.clone(),
             input: request.texts,
         };
 
-        let response = self.client
+        let mut req_builder = self
+            .client
             .post(&url)
-            .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
-            .json(&oai_request)
-            .send()
-            .await?;
+            .json(&oai_request);
+
+        if let Some(key) = api_key {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
+        }
+
+        let response = req_builder.send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("OpenAI embedding API error ({}): {}", status, body);
+            anyhow::bail!("OpenAI-compatible embedding API error ({}): {}", status, body);
         }
 
         let oai_response: OaiEmbeddingResponse = response.json().await?;
+        let usage = oai_response
+            .usage
+            .map(|u| TokenUsage {
+                prompt_tokens: u.prompt_tokens,
+                completion_tokens: u.completion_tokens,
+                total_tokens: u.total_tokens,
+            })
+            .unwrap_or_default();
 
         Ok(EmbeddingResponse {
             embeddings: oai_response.data.into_iter().map(|d| d.embedding).collect(),
             model: oai_response.model,
-            usage: TokenUsage {
-                prompt_tokens: oai_response.usage.prompt_tokens,
-                completion_tokens: oai_response.usage.completion_tokens,
-                total_tokens: oai_response.usage.total_tokens,
-            },
+            usage,
         })
     }
 
@@ -216,16 +286,51 @@ impl LlmProvider for OpenAiProvider {
         let api_key = self.api_key()?;
         let url = format!("{}/models", self.base_url());
 
-        let response = self.client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", api_key))
-            .send()
-            .await?;
+        let mut req_builder = self.client.get(&url);
+        if let Some(key) = api_key {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
+        }
+
+        let response = req_builder.send().await?;
 
         if response.status().is_success() {
             Ok(())
         } else {
             anyhow::bail!("Health check failed: {}", response.status())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::LlmRole;
+
+    #[test]
+    fn test_provider_base_url_resolution() {
+        let cfg = LlmConfig {
+            provider: "openrouter".to_string(),
+            api_key: Some("sk-or-test".to_string()),
+            base_url: None,
+            model: "anthropic/claude-3.5-sonnet".to_string(),
+            max_tokens: 1024,
+            temperature: 0.7,
+            role: LlmRole::Drafting,
+        };
+        let p = OpenAiProvider::new(cfg).unwrap();
+        assert_eq!(p.base_url(), "https://openrouter.ai/api/v1");
+
+        let ollama_cfg = LlmConfig {
+            provider: "ollama".to_string(),
+            api_key: None,
+            base_url: None,
+            model: "llama3".to_string(),
+            max_tokens: 1024,
+            temperature: 0.7,
+            role: LlmRole::Scoring,
+        };
+        let ollama = OpenAiProvider::new(ollama_cfg).unwrap();
+        assert_eq!(ollama.base_url(), "http://localhost:11434/v1");
+        assert!(ollama.api_key().unwrap().is_none());
     }
 }
