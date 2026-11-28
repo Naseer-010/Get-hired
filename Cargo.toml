@@ -16,8 +16,6 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
-rust-version = "1.75"
 
 [workspace.dependencies]
 # Async runtime
@@ -43,8 +41,10 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
-# CLI
+# CLI & TUI
 clap = { version = "4", features = ["derive", "env"] }
+ratatui = "0.29"
+crossterm = "0.28"
 
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
@@ -55,51 +55,13 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # Config
 figment = { version = "0.10", features = ["toml", "env"] }
 
-# Telegram
-teloxide = { version = "0.13", features = ["macros"] }
-
-# Cron
-tokio-cron-scheduler = "0.13"
-
-# Email
-lettre = { version = "0.11", features = ["tokio1-rustls-tls", "builder"] }
-
-# RSS feeds
-feed-rs = "2"
-
-# HTML scraping
-scraper = "0.21"
-
 # Async trait
 async-trait = "0.1"
-
-# Futures
-futures = "0.3"
-
-# TUI
-ratatui = "0.29"
-crossterm = "0.28"
-
-# LLM client
-async-openai = "0.25"
-
-# Embedding similarity
-ndarray = "0.16"
-
-# MCP
-rmcp = "0.1"
 
 # Internal crates
 get-hired-core = { path = "crates/core" }
 get-hired-llm = { path = "crates/llm" }
 get-hired-store = { path = "crates/store" }
-get-hired-pipeline = { path = "crates/pipeline" }
-get-hired-sources = { path = "crates/sources" }
-get-hired-outreach = { path = "crates/outreach" }
-get-hired-apply = { path = "crates/apply" }
-get-hired-channels = { path = "crates/channels" }
-get-hired-plugin-api = { path = "crates/plugin-api" }
-get-hired-cli = { path = "crates/cli" }
 
 [profile.dev]
 # Fast compile times for development
