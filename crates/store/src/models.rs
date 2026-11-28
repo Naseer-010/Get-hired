@@ -1,6 +1,6 @@
 //! Database row types for sqlx queries.
 
-use chrono::{DateTime, Utc};
+
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
