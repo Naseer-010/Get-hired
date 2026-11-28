@@ -3,4 +3,26 @@ name = "get-hired-cli"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "get-hired"
+path = "src/main.rs"
+
 [dependencies]
+get-hired-core = { workspace = true }
+get-hired-llm = { workspace = true }
+get-hired-store = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+figment = { workspace = true }
+toml = { workspace = true }
+crossterm = { workspace = true }
+ratatui = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

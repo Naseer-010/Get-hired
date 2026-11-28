@@ -1,0 +1,240 @@
+//! get-hired CLI configuration module.
+//!
+//! Supports layered configuration from:
+//! 1. Default values
+//! 2. Config file (`~/.config/get-hired/config.toml` or `--config <path>`)
+//! 3. Environment variables (`GET_HIRED_*`)
+//! 4. CLI arguments
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+use get_hired_core::types::{SafetyLimits, ScoringRubric};
+use get_hired_llm::config::{LlmConfig, LlmRole};
+
+/// Top-level application configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    /// Database file path
+    pub database_path: String,
+    /// Log level (trace, debug, info, warn, error)
+    pub log_level: String,
+    /// Whether to run in dry-run mode (no real sending)
+    pub dry_run: bool,
+    /// LLM configuration for the scoring (cheap) model
+    pub scoring_llm: LlmConfig,
+    /// LLM configuration for the drafting (strong) model
+    pub drafting_llm: LlmConfig,
+    /// LLM configuration for embeddings
+    pub embedding_llm: LlmConfig,
+    /// Telegram bot configuration
+    pub telegram: TelegramConfig,
+    /// Safety limits
+    pub safety: SafetyLimits,
+    /// Scoring rubric
+    pub scoring: ScoringRubric,
+    /// Profile file path (JSON/TOML/MD)
+    pub profile_path: Option<String>,
+    /// Data directory for storing artifacts
+    pub data_dir: String,
+}
+
+/// Telegram bot configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramConfig {
+    /// Bot token from @BotFather
+    pub bot_token: Option<String>,
+    /// Your Telegram chat ID for receiving messages
+    pub chat_id: Option<i64>,
+    /// Whether Telegram integration is enabled
+    pub enabled: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            database_path: default_data_path("get-hired.db"),
+            log_level: "info".to_string(),
+            dry_run: true,
+            scoring_llm: LlmConfig {
+                provider: "openai".to_string(),
+                api_key: None,
+                base_url: None,
+                model: "gpt-4o-mini".to_string(),
+                max_tokens: 1024,
+                temperature: 0.3,
+                role: LlmRole::Scoring,
+            },
+            drafting_llm: LlmConfig {
+                provider: "openai".to_string(),
+                api_key: None,
+                base_url: None,
+                model: "gpt-4o".to_string(),
+                max_tokens: 2048,
+                temperature: 0.7,
+                role: LlmRole::Drafting,
+            },
+            embedding_llm: LlmConfig {
+                provider: "openai".to_string(),
+                api_key: None,
+                base_url: None,
+                model: "text-embedding-3-small".to_string(),
+                max_tokens: 0,
+                temperature: 0.0,
+                role: LlmRole::Embedding,
+            },
+            telegram: TelegramConfig::default(),
+            safety: SafetyLimits::default(),
+            scoring: ScoringRubric::default(),
+            profile_path: None,
+            data_dir: default_data_dir(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Resolve the config file path (explicit CLI path or XDG default).
+    pub fn resolve_config_path(config_path: Option<&str>) -> PathBuf {
+        config_path
+            .map(PathBuf::from)
+            .unwrap_or_else(Self::config_path)
+    }
+
+    /// Load configuration from defaults, TOML file, and environment variables.
+    pub fn load(config_path: Option<&str>) -> anyhow::Result<Self> {
+        use figment::{
+            providers::{Env, Format, Serialized, Toml},
+            Figment,
+        };
+
+        let mut figment = Figment::from(Serialized::defaults(AppConfig::default()));
+
+        let config_file = Self::resolve_config_path(config_path);
+        if config_file.exists() {
+            figment = figment.merge(Toml::file(&config_file));
+        }
+
+        // Environment variables override file values:
+        // GET_HIRED__SCORING_LLM__API_KEY -> scoring_llm.api_key
+        figment = figment.merge(Env::prefixed("GET_HIRED_").split("__"));
+
+        let config: AppConfig = figment
+            .extract()
+            .map_err(|e| anyhow::anyhow!("Configuration error: {}", e))?;
+
+        Ok(config)
+    }
+
+    /// Save this configuration to disk as TOML, creating parent directories if needed.
+    pub fn save(&self, config_path: Option<&str>) -> anyhow::Result<PathBuf> {
+        let path = Self::resolve_config_path(config_path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let content = toml::to_string_pretty(self)?;
+        std::fs::write(&path, content)?;
+        Ok(path)
+    }
+
+    /// Apply explicit CLI overrides (such as `--dry-run`).
+    pub fn apply_cli_overrides(&mut self, dry_run_flag: bool) {
+        if dry_run_flag {
+            self.dry_run = true;
+            self.safety.dry_run = true;
+        }
+    }
+
+    /// Generate a default TOML config string.
+    pub fn generate_default_config() -> String {
+        let config = AppConfig::default();
+        toml::to_string_pretty(&config)
+            .unwrap_or_else(|_| "# Error generating config".to_string())
+    }
+
+    /// Get the default config file path (`~/.config/get-hired/config.toml`).
+    pub fn config_path() -> PathBuf {
+        let mut p = dirs_config_path();
+        p.push("config.toml");
+        p
+    }
+}
+
+/// Mask a sensitive token or API key for safe display.
+pub fn mask_secret(secret: Option<&str>) -> String {
+    match secret {
+        Some(s) if !s.trim().is_empty() => {
+            let len = s.chars().count();
+            if len <= 8 {
+                "***set***".to_string()
+            } else {
+                let prefix: String = s.chars().take(4).collect();
+                let suffix: String = s.chars().skip(len - 4).collect();
+                format!("{}...{}", prefix, suffix)
+            }
+        }
+        _ => "(not set)".to_string(),
+    }
+}
+
+fn dirs_config_path() -> PathBuf {
+    dirs_config_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn dirs_config_dir() -> Option<PathBuf> {
+    std::env::var("XDG_CONFIG_HOME")
+        .map(|p| PathBuf::from(p).join("get-hired"))
+        .ok()
+        .or_else(|| {
+            std::env::var("HOME")
+                .map(|h| PathBuf::from(h).join(".config").join("get-hired"))
+                .ok()
+        })
+}
+
+fn default_data_dir() -> String {
+    std::env::var("XDG_DATA_HOME")
+        .map(|p| format!("{}/get-hired", p))
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|h| format!("{}/.local/share/get-hired", h))
+                .unwrap_or_else(|_| "./data".to_string())
+        })
+}
+
+fn default_data_path(filename: &str) -> String {
+    format!("{}/{}", default_data_dir(), filename)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_save_and_load_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("get_hired_cfg_test_{}", uuid::Uuid::new_v4()));
+        let cfg_path = dir.join("config.toml");
+        let cfg_str = cfg_path.to_str().unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.scoring_llm.provider = "openrouter".to_string();
+        cfg.scoring_llm.api_key = Some("sk-or-v1-secret1234".to_string());
+        cfg.telegram.enabled = true;
+        cfg.telegram.bot_token = Some("123456:ABC-DEF".to_string());
+        cfg.save(Some(cfg_str)).unwrap();
+
+        let loaded = AppConfig::load(Some(cfg_str)).unwrap();
+        assert_eq!(loaded.scoring_llm.provider, "openrouter");
+        assert_eq!(
+            loaded.scoring_llm.api_key.as_deref(),
+            Some("sk-or-v1-secret1234")
+        );
+        assert!(loaded.telegram.enabled);
+        assert_eq!(mask_secret(loaded.scoring_llm.api_key.as_deref()), "sk-o...1234");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
