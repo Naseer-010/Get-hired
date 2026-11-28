@@ -103,3 +103,16 @@ pub struct UserProfileRow {
     pub data: String,
     pub updated_at: String,
 }
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct DossierRow {
+    pub opportunity_id: String,
+    pub company_summary: Option<String>,
+    pub founder_bios: Option<String>,
+    pub recent_news: Option<String>,
+    pub tech_stack: Option<String>,
+    pub hook: Option<String>,
+    pub raw_sources: Option<String>,
+    pub created_at: String,
+}
+

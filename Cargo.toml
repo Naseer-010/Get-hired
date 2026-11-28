@@ -18,9 +18,11 @@ version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
-# Async runtime
+# Async runtime & streams
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
+futures = "0.3"
+async-trait = "0.1"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -30,38 +32,40 @@ toml = "0.8"
 # Database
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "json"] }
 
-# HTTP
+# HTTP & Parsing
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+scraper = "0.22"
+feed-rs = "2"
+url = "2"
 
-# Error handling
+# Scheduling & Channels
+tokio-cron-scheduler = "0.14"
+teloxide = { version = "0.17", features = ["macros"] }
+
+# Error handling & Logging
 anyhow = "1"
 thiserror = "2"
-
-# Logging / tracing
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
-# CLI & TUI
+# CLI, Config & TUI
 clap = { version = "4", features = ["derive", "env"] }
+figment = { version = "0.10", features = ["toml", "env"] }
 ratatui = "0.29"
 crossterm = "0.28"
 
-# Date/time
+# Date/time & UUID
 chrono = { version = "0.4", features = ["serde"] }
-
-# UUID
 uuid = { version = "1", features = ["v4", "serde"] }
-
-# Config
-figment = { version = "0.10", features = ["toml", "env"] }
-
-# Async trait
-async-trait = "0.1"
 
 # Internal crates
 get-hired-core = { path = "crates/core" }
 get-hired-llm = { path = "crates/llm" }
 get-hired-store = { path = "crates/store" }
+get-hired-sources = { path = "crates/sources" }
+get-hired-outreach = { path = "crates/outreach" }
+get-hired-channels = { path = "crates/channels" }
+get-hired-pipeline = { path = "crates/pipeline" }
 
 [profile.dev]
 # Fast compile times for development
