@@ -4,14 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-chrono = { workspace = true }
-uuid = { workspace = true }
 thiserror = { workspace = true }
-async-trait = { workspace = true }
-tokio-stream = { workspace = true }
 tokio = { workspace = true }
-futures = { workspace = true }
-ndarray = { workspace = true }
-anyhow = { workspace = true }
+tokio-stream = { workspace = true }
+uuid = { workspace = true }

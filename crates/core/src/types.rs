@@ -45,6 +45,27 @@ pub enum OpportunityStage {
     Failed,
 }
 
+impl OpportunityStage {
+    /// Return the canonical snake_case identifier used in storage.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Discovered => "discovered",
+            Self::Deduped => "deduped",
+            Self::Scored => "scored",
+            Self::Researched => "researched",
+            Self::Drafted => "drafted",
+            Self::PendingApproval => "pending_approval",
+            Self::Approved => "approved",
+            Self::Acted => "acted",
+            Self::Tracking => "tracking",
+            Self::FollowUp => "follow_up",
+            Self::Completed => "completed",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 impl fmt::Display for OpportunityStage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -66,7 +87,7 @@ impl fmt::Display for OpportunityStage {
 }
 
 /// Source where the opportunity was found.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     YcDirectory,
@@ -80,6 +101,25 @@ pub enum SourceKind {
     GitHub,
     Manual,
     Custom(String),
+}
+
+impl SourceKind {
+    /// Return the canonical snake_case identifier used in storage.
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::YcDirectory => "yc_directory".to_string(),
+            Self::HackerNews => "hacker_news".to_string(),
+            Self::Greenhouse => "greenhouse".to_string(),
+            Self::Lever => "lever".to_string(),
+            Self::Ashby => "ashby".to_string(),
+            Self::Workable => "workable".to_string(),
+            Self::FundingNews => "funding_news".to_string(),
+            Self::ProductHunt => "product_hunt".to_string(),
+            Self::GitHub => "github".to_string(),
+            Self::Manual => "manual".to_string(),
+            Self::Custom(s) => format!("custom:{}", s),
+        }
+    }
 }
 
 impl fmt::Display for SourceKind {
@@ -103,6 +143,7 @@ impl fmt::Display for SourceKind {
 /// A job opportunity or startup to reach out to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Opportunity {
+    #[serde(default)]
     pub id: Id,
     pub title: String,
     pub company: String,
@@ -112,14 +153,24 @@ pub struct Opportunity {
     pub remote: Option<bool>,
     pub source: SourceKind,
     pub source_id: Option<String>,
+    #[serde(default = "default_stage")]
     pub stage: OpportunityStage,
     pub score: Option<f64>,
+    #[serde(default)]
     pub score_reasons: Vec<String>,
+    #[serde(default)]
     pub contacts: Vec<Contact>,
+    #[serde(default)]
     pub tags: Vec<String>,
     pub raw_data: Option<serde_json::Value>,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
+    #[serde(default = "Utc::now")]
     pub updated_at: DateTime<Utc>,
+}
+
+fn default_stage() -> OpportunityStage {
+    OpportunityStage::Discovered
 }
 
 impl Opportunity {
@@ -151,6 +202,7 @@ impl Opportunity {
 /// A contact person (founder, recruiter, hiring manager).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
+    #[serde(default)]
     pub id: Id,
     pub name: String,
     pub email: Option<String>,
@@ -180,16 +232,24 @@ impl Contact {
 /// A drafted message (email, DM, etc.).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default)]
     pub id: Id,
     pub opportunity_id: Id,
     pub contact_id: Id,
     pub channel: MessageChannel,
     pub subject: Option<String>,
     pub body: String,
+    #[serde(default)]
     pub evidence_refs: Vec<Id>,
     pub hook: Option<String>,
+    #[serde(default = "default_draft_status")]
     pub status: DraftStatus,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
+}
+
+fn default_draft_status() -> DraftStatus {
+    DraftStatus::Generated
 }
 
 /// Status of a drafted message.
@@ -204,6 +264,19 @@ pub enum DraftStatus {
     Skipped,
 }
 
+impl DraftStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Generated => "generated",
+            Self::PendingApproval => "pending_approval",
+            Self::Approved => "approved",
+            Self::Sent => "sent",
+            Self::Edited => "edited",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
 /// Communication channel for outreach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +286,18 @@ pub enum MessageChannel {
     Twitter,
     Telegram,
     Custom,
+}
+
+impl MessageChannel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::LinkedIn => "linkedin",
+            Self::Twitter => "twitter",
+            Self::Telegram => "telegram",
+            Self::Custom => "custom",
+        }
+    }
 }
 
 impl fmt::Display for MessageChannel {
@@ -230,14 +315,21 @@ impl fmt::Display for MessageChannel {
 /// A job application record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Application {
+    #[serde(default)]
     pub id: Id,
     pub opportunity_id: Id,
     pub platform: SourceKind,
+    #[serde(default = "default_app_status")]
     pub status: ApplicationStatus,
     pub form_data: Option<serde_json::Value>,
     pub screenshot_path: Option<String>,
     pub submitted_at: Option<DateTime<Utc>>,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
+}
+
+fn default_app_status() -> ApplicationStatus {
+    ApplicationStatus::Filling
 }
 
 /// Status of a job application.
@@ -252,75 +344,40 @@ pub enum ApplicationStatus {
     Skipped,
 }
 
+impl ApplicationStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Filling => "filling",
+            Self::PendingApproval => "pending_approval",
+            Self::Approved => "approved",
+            Self::Submitted => "submitted",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
 /// A dossier / research report about a company.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dossier {
     pub opportunity_id: Id,
     pub company_summary: Option<String>,
+    #[serde(default)]
     pub founder_bios: Vec<String>,
+    #[serde(default)]
     pub recent_news: Vec<String>,
+    #[serde(default)]
     pub tech_stack: Vec<String>,
     pub hook: Option<String>,
+    #[serde(default)]
     pub raw_sources: Vec<String>,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
-}
-
-/// Type-safe approval token. Only the approval gate can mint this.
-///
-/// Functions like `send_email()` and `submit_application()` require this token,
-/// ensuring that no action is taken without explicit approval.
-pub struct Approved<T> {
-    inner: T,
-    approved_at: DateTime<Utc>,
-    approved_by: String,
-}
-
-impl<T> Approved<T> {
-    /// Create a new approval token.
-    ///
-    /// Only the approval gate module should call this.
-    /// The constructor is `pub(crate)` to enforce this contract.
-    pub(crate) fn new(inner: T, approved_by: impl Into<String>) -> Self {
-        Self {
-            inner,
-            approved_at: Utc::now(),
-            approved_by: approved_by.into(),
-        }
-    }
-
-    /// Get a reference to the approved inner value.
-    pub fn inner(&self) -> &T {
-        &self.inner
-    }
-
-    /// Consume the token and return the inner value.
-    pub fn into_inner(self) -> T {
-        self.inner
-    }
-
-    /// When this item was approved.
-    pub fn approved_at(&self) -> DateTime<Utc> {
-        self.approved_at
-    }
-
-    /// Who or what approved this item.
-    pub fn approved_by(&self) -> &str {
-        &self.approved_by
-    }
-}
-
-impl<T: std::fmt::Debug> std::fmt::Debug for Approved<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Approved")
-            .field("inner", &self.inner)
-            .field("approved_at", &self.approved_at)
-            .field("approved_by", &self.approved_by)
-            .finish()
-    }
 }
 
 /// Configuration for daily caps and safety limits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SafetyLimits {
     pub daily_email_cap: u32,
     pub daily_application_cap: u32,
@@ -348,15 +405,19 @@ impl Default for SafetyLimits {
 /// Answer bank entry for application questions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerBankEntry {
+    #[serde(default)]
     pub id: Id,
     pub question_pattern: String,
     pub answer: String,
+    #[serde(default)]
     pub is_sensitive: bool,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
 }
 
 /// Scoring rubric for evaluating opportunities.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScoringRubric {
     pub skills_weight: f64,
     pub stage_weight: f64,

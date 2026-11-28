@@ -10,17 +10,19 @@ use crate::types::Id;
 /// ensuring all outreach is grounded in truth.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Evidence {
+    #[serde(default)]
     pub id: Id,
     pub category: EvidenceCategory,
     pub claim: String,
     pub source: String,
     pub details: Option<String>,
     pub embedding: Option<Vec<f64>>,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
 }
 
 /// Category of an evidence entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceCategory {
     Project,
@@ -31,6 +33,22 @@ pub enum EvidenceCategory {
     OpenSource,
     Publication,
     Custom(String),
+}
+
+impl EvidenceCategory {
+    /// Return the canonical snake_case category name for storage.
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::Project => "project".to_string(),
+            Self::Experience => "experience".to_string(),
+            Self::Skill => "skill".to_string(),
+            Self::Education => "education".to_string(),
+            Self::Achievement => "achievement".to_string(),
+            Self::OpenSource => "open_source".to_string(),
+            Self::Publication => "publication".to_string(),
+            Self::Custom(s) => format!("custom:{}", s),
+        }
+    }
 }
 
 impl Evidence {
@@ -70,6 +88,7 @@ impl Evidence {
 /// from the user's resume, projects, and achievements.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EvidenceBank {
+    #[serde(default)]
     pub entries: Vec<Evidence>,
 }
 
@@ -84,11 +103,13 @@ impl EvidenceBank {
         self.entries.push(evidence);
     }
 
-    /// Find evidence matching a query string (simple keyword match for now,
-    /// will use embeddings later).
+    /// Find evidence matching a query string via keyword matching.
     pub fn search(&self, query: &str) -> Vec<&Evidence> {
         let query_lower = query.to_lowercase();
         let keywords: Vec<&str> = query_lower.split_whitespace().collect();
+        if keywords.is_empty() {
+            return vec![];
+        }
 
         let mut results: Vec<(&Evidence, usize)> = self
             .entries
@@ -109,7 +130,7 @@ impl EvidenceBank {
             })
             .collect();
 
-        results.sort_by(|a, b| b.1.cmp(&a.1));
+        results.sort_by_key(|a| std::cmp::Reverse(a.1));
         results.into_iter().map(|(e, _)| e).collect()
     }
 
@@ -168,5 +189,44 @@ impl EvidenceBank {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_evidence_search_and_validation() {
+        let mut bank = EvidenceBank::new();
+        let e1 = Evidence::new(
+            EvidenceCategory::Project,
+            "Built distributed cache in Rust",
+            "github",
+        )
+        .with_details("Consistent hashing over tokio and gRPC")
+        .with_embedding(vec![1.0, 0.0, 0.0]);
+        let e2 = Evidence::new(
+            EvidenceCategory::Skill,
+            "Proficient in PostgreSQL",
+            "resume",
+        )
+        .with_embedding(vec![0.0, 1.0, 0.0]);
+
+        let id1 = e1.id;
+        bank.add(e1);
+        bank.add(e2);
+
+        let hits = bank.search("rust cache");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id1);
+
+        let emb_hits = bank.search_by_embedding(&[0.9, 0.1, 0.0], 1);
+        assert_eq!(emb_hits.len(), 1);
+        assert_eq!(emb_hits[0].0.id, id1);
+        assert!(emb_hits[0].1 > 0.9);
+
+        assert!(bank.validate_refs(&[id1]).is_ok());
+        assert!(bank.validate_refs(&[Id::new()]).is_err());
     }
 }

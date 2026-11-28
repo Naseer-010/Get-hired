@@ -1,12 +1,13 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::evidence::EvidenceBank;
+use crate::evidence::{Evidence, EvidenceBank, EvidenceCategory};
 use crate::types::{Id, SafetyLimits, ScoringRubric};
 
-/// The user's complete profile, parsed from resume and other sources.
+/// The user's complete profile, parsed from resume, GitHub, and project notes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserProfile {
+    #[serde(default)]
     pub id: Id,
     pub name: String,
     pub email: String,
@@ -18,16 +19,25 @@ pub struct UserProfile {
     pub linkedin: Option<String>,
     pub twitter: Option<String>,
     pub website: Option<String>,
+    #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
     pub experiences: Vec<Experience>,
+    #[serde(default)]
     pub education: Vec<Education>,
+    #[serde(default)]
     pub projects: Vec<Project>,
+    #[serde(default)]
     pub preferences: JobPreferences,
+    #[serde(default)]
     pub rubric: ScoringRubric,
+    #[serde(default)]
     pub safety_limits: SafetyLimits,
     #[serde(skip)]
     pub evidence_bank: EvidenceBank,
+    #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
+    #[serde(default = "Utc::now")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -62,10 +72,9 @@ impl UserProfile {
 
     /// Build the evidence bank from profile data.
     ///
-    /// This populates the evidence bank with entries derived from
-    /// skills, experiences, projects, and education records.
+    /// Extracts atomic, verifiable facts from skills, work experiences,
+    /// experience highlights, projects, project highlights, and education.
     pub fn build_evidence_bank(&mut self) {
-        use crate::evidence::{Evidence, EvidenceCategory};
         self.evidence_bank = EvidenceBank::new();
 
         // Add skills
@@ -77,7 +86,7 @@ impl UserProfile {
             ));
         }
 
-        // Add experiences
+        // Add experiences and their atomic achievement highlights
         for exp in &self.experiences {
             let claim = format!("{} at {}", exp.title, exp.company);
             let mut evidence = Evidence::new(EvidenceCategory::Experience, claim, "resume");
@@ -85,16 +94,45 @@ impl UserProfile {
                 evidence = evidence.with_details(desc.clone());
             }
             self.evidence_bank.add(evidence);
+
+            for highlight in &exp.highlights {
+                self.evidence_bank.add(
+                    Evidence::new(
+                        EvidenceCategory::Achievement,
+                        highlight.clone(),
+                        format!("resume:{}", exp.company),
+                    )
+                    .with_details(format!("Role: {} at {}", exp.title, exp.company)),
+                );
+            }
         }
 
-        // Add projects
+        // Add projects and their atomic highlights
         for proj in &self.projects {
             let claim = format!("Built {}", proj.name);
             let mut evidence = Evidence::new(EvidenceCategory::Project, claim, "profile");
+            let mut detail_parts = Vec::new();
             if let Some(ref desc) = proj.description {
-                evidence = evidence.with_details(desc.clone());
+                detail_parts.push(desc.clone());
+            }
+            if !proj.tech_stack.is_empty() {
+                detail_parts.push(format!("Tech stack: {}", proj.tech_stack.join(", ")));
+            }
+            if !detail_parts.is_empty() {
+                evidence = evidence.with_details(detail_parts.join(" | "));
             }
             self.evidence_bank.add(evidence);
+
+            for highlight in &proj.highlights {
+                self.evidence_bank.add(
+                    Evidence::new(
+                        EvidenceCategory::Achievement,
+                        highlight.clone(),
+                        format!("project:{}", proj.name),
+                    )
+                    .with_details(format!("Project: {}", proj.name)),
+                );
+            }
         }
 
         // Add education
@@ -114,6 +152,7 @@ pub struct Experience {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
     pub highlights: Vec<String>,
 }
 
@@ -135,12 +174,15 @@ pub struct Project {
     pub description: Option<String>,
     pub url: Option<String>,
     pub repo: Option<String>,
+    #[serde(default)]
     pub tech_stack: Vec<String>,
+    #[serde(default)]
     pub highlights: Vec<String>,
 }
 
 /// User's job search preferences.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct JobPreferences {
     pub roles: Vec<String>,
     pub locations: Vec<String>,
@@ -152,17 +194,88 @@ pub struct JobPreferences {
     pub interests: Vec<String>,
 }
 
-impl Default for JobPreferences {
-    fn default() -> Self {
-        Self {
-            roles: vec![],
-            locations: vec![],
-            remote_only: false,
-            min_company_size: None,
-            max_company_size: None,
-            preferred_stages: vec![],
-            excluded_companies: vec![],
-            interests: vec![],
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approval::{ApprovalDecision, ApprovalGate};
+
+    #[test]
+    fn test_minimal_profile_deserialization_and_evidence_bank() {
+        let json = r#"{
+            "name": "Ada Lovelace",
+            "email": "ada@analytical.io",
+            "skills": ["Rust", "SQLite"],
+            "experiences": [
+                {
+                    "title": "Systems Engineer",
+                    "company": "Babbage Labs",
+                    "description": "Built execution engine",
+                    "highlights": ["Cut latency by 45%"]
+                }
+            ],
+            "projects": [
+                {
+                    "name": "engine-rs",
+                    "description": "Fast async runtime",
+                    "tech_stack": ["Rust", "tokio"],
+                    "highlights": ["1k GitHub stars"]
+                }
+            ]
+        }"#;
+
+        let mut profile: UserProfile = serde_json::from_str(json).unwrap();
+        assert_eq!(profile.name, "Ada Lovelace");
+        assert!(profile.safety_limits.dry_run);
+
+        profile.build_evidence_bank();
+        // 2 skills + 1 exp + 1 exp highlight + 1 project + 1 project highlight = 6 entries
+        assert_eq!(profile.evidence_bank.entries.len(), 6);
+        assert_eq!(
+            profile
+                .evidence_bank
+                .by_category(&EvidenceCategory::Achievement)
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_approval_gate_safety() {
+        let mut gate = ApprovalGate::new(true);
+        assert!(gate.is_dry_run());
+
+        // Auto opt-in fails if source is not opted in
+        let res = gate.mint(
+            "draft-payload",
+            ApprovalDecision::AutoOptIn {
+                source: "yc".to_string(),
+            },
+        );
+        assert!(res.is_err());
+
+        // Human approval succeeds
+        let approved = gate
+            .mint(
+                "draft-payload",
+                ApprovalDecision::Human {
+                    approver: "user123".to_string(),
+                    channel: "telegram".to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(approved.inner(), &"draft-payload");
+        assert!(approved.is_dry_run());
+
+        // Paused gate blocks all minting
+        gate.set_paused(true);
+        assert!(gate
+            .mint(
+                "draft-payload",
+                ApprovalDecision::Human {
+                    approver: "user123".to_string(),
+                    channel: "telegram".to_string(),
+                },
+            )
+            .is_err());
     }
 }
