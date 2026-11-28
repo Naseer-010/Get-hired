@@ -1,9 +1,10 @@
+use chrono::{DateTime, Utc};
 use sqlx::{Pool, Sqlite};
 use tracing::instrument;
 
 use crate::error::StoreError;
 use crate::models::OpportunityRow;
-use get_hired_core::types::{Opportunity, OpportunityStage};
+use get_hired_core::types::{Id, Opportunity, OpportunityStage, SourceKind};
 
 pub struct OpportunityRepo;
 
@@ -52,10 +53,42 @@ impl OpportunityRepo {
         pool: &Pool<Sqlite>,
         stage: OpportunityStage,
     ) -> Result<Vec<OpportunityRow>, StoreError> {
+        Self::by_stage_limit(pool, stage, 500).await
+    }
+
+    /// Get up to `limit` opportunities in a given stage.
+    pub async fn by_stage_limit(
+        pool: &Pool<Sqlite>,
+        stage: OpportunityStage,
+        limit: i64,
+    ) -> Result<Vec<OpportunityRow>, StoreError> {
         let rows = sqlx::query_as::<_, OpportunityRow>(
-            "SELECT * FROM opportunities WHERE stage = ?1 ORDER BY created_at DESC",
+            "SELECT * FROM opportunities WHERE stage = ?1 ORDER BY score DESC NULLS LAST, rowid ASC LIMIT ?2",
         )
         .bind(stage.as_str())
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+
+        Ok(rows)
+    }
+
+    /// Get top scored/researched opportunities eligible for daily digest.
+    pub async fn top_for_digest(
+        pool: &Pool<Sqlite>,
+        min_score: f64,
+        limit: i64,
+    ) -> Result<Vec<OpportunityRow>, StoreError> {
+        let rows = sqlx::query_as::<_, OpportunityRow>(
+            r#"SELECT * FROM opportunities
+            WHERE stage IN ('researched', 'scored')
+              AND score IS NOT NULL
+              AND score >= ?1
+            ORDER BY score DESC, updated_at DESC
+            LIMIT ?2"#,
+        )
+        .bind(min_score)
+        .bind(limit)
         .fetch_all(pool)
         .await?;
 
@@ -82,19 +115,31 @@ impl OpportunityRepo {
         Ok(())
     }
 
-    /// Update the score for an opportunity.
+    /// Update the score for an opportunity and transition to `'scored'`.
     pub async fn update_score(
         pool: &Pool<Sqlite>,
         id: &str,
         score: f64,
         reasons: &[String],
     ) -> Result<(), StoreError> {
+        Self::update_score_and_stage(pool, id, score, reasons, OpportunityStage::Scored).await
+    }
+
+    /// Update the score, reasons, and stage atomically.
+    pub async fn update_score_and_stage(
+        pool: &Pool<Sqlite>,
+        id: &str,
+        score: f64,
+        reasons: &[String],
+        stage: OpportunityStage,
+    ) -> Result<(), StoreError> {
         let reasons_json = serde_json::to_string(reasons)?;
         let result = sqlx::query(
-            "UPDATE opportunities SET score = ?1, score_reasons = ?2, stage = 'scored', updated_at = datetime('now') WHERE id = ?3",
+            "UPDATE opportunities SET score = ?1, score_reasons = ?2, stage = ?3, updated_at = datetime('now') WHERE id = ?4",
         )
         .bind(score)
         .bind(&reasons_json)
+        .bind(stage.as_str())
         .bind(id)
         .execute(pool)
         .await?;
@@ -122,11 +167,25 @@ impl OpportunityRepo {
         Ok(count > 0)
     }
 
-    /// Get a single opportunity by ID.
-    pub async fn get_by_id(
+    /// Check cross-source duplication by normalized company + title.
+    pub async fn exists_by_company_and_title(
         pool: &Pool<Sqlite>,
-        id: &str,
-    ) -> Result<OpportunityRow, StoreError> {
+        company: &str,
+        title: &str,
+    ) -> Result<bool, StoreError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM opportunities WHERE lower(trim(company)) = lower(trim(?1)) AND lower(trim(title)) = lower(trim(?2))",
+        )
+        .bind(company)
+        .bind(title)
+        .fetch_one(pool)
+        .await?;
+
+        Ok(count > 0)
+    }
+
+    /// Get a single opportunity by ID.
+    pub async fn get_by_id(pool: &Pool<Sqlite>, id: &str) -> Result<OpportunityRow, StoreError> {
         sqlx::query_as::<_, OpportunityRow>("SELECT * FROM opportunities WHERE id = ?1")
             .bind(id)
             .fetch_optional(pool)
@@ -134,7 +193,7 @@ impl OpportunityRepo {
             .ok_or_else(|| StoreError::NotFound(format!("Opportunity {} not found", id)))
     }
 
-    /// Get recent opportunities.
+    /// Get recent opportunities (highest scored or newest).
     pub async fn recent(
         pool: &Pool<Sqlite>,
         limit: i64,
@@ -149,12 +208,109 @@ impl OpportunityRepo {
         Ok(rows)
     }
 
-    /// Count opportunities grouped by stage.
+    /// Count total opportunities.
     pub async fn count_total(pool: &Pool<Sqlite>) -> Result<i64, StoreError> {
         let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM opportunities")
             .fetch_one(pool)
             .await?;
         Ok(count)
+    }
+
+    /// Count opportunities grouped by stage.
+    pub async fn count_by_stage(pool: &Pool<Sqlite>) -> Result<Vec<(String, i64)>, StoreError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT stage, COUNT(*) as cnt FROM opportunities GROUP BY stage ORDER BY cnt DESC",
+        )
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Convert an [`OpportunityRow`] back into a domain [`Opportunity`].
+    pub fn row_to_domain(row: &OpportunityRow) -> Result<Opportunity, StoreError> {
+        let id = uuid::Uuid::parse_str(&row.id)
+            .map(Id)
+            .unwrap_or_else(|_| Id::new());
+        let source = parse_source_kind(&row.source);
+        let stage = parse_stage(&row.stage);
+        let score_reasons: Vec<String> = row
+            .score_reasons
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        let tags: Vec<String> = row
+            .tags
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        let raw_data: Option<serde_json::Value> = row
+            .raw_data
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
+        let created_at = DateTime::parse_from_rfc3339(&row.created_at)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let updated_at = DateTime::parse_from_rfc3339(&row.updated_at)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        Ok(Opportunity {
+            id,
+            title: row.title.clone(),
+            company: row.company.clone(),
+            url: row.url.clone(),
+            description: row.description.clone(),
+            location: row.location.clone(),
+            remote: row.remote,
+            source,
+            source_id: row.source_id.clone(),
+            stage,
+            score: row.score,
+            score_reasons,
+            contacts: vec![],
+            tags,
+            raw_data,
+            created_at,
+            updated_at,
+        })
+    }
+}
+
+fn parse_source_kind(s: &str) -> SourceKind {
+    match s.trim_matches('"') {
+        "yc_directory" => SourceKind::YcDirectory,
+        "hacker_news" => SourceKind::HackerNews,
+        "greenhouse" => SourceKind::Greenhouse,
+        "lever" => SourceKind::Lever,
+        "ashby" => SourceKind::Ashby,
+        "workable" => SourceKind::Workable,
+        "funding_news" => SourceKind::FundingNews,
+        "product_hunt" => SourceKind::ProductHunt,
+        "github" => SourceKind::GitHub,
+        "manual" => SourceKind::Manual,
+        other => SourceKind::Custom(other.strip_prefix("custom:").unwrap_or(other).to_string()),
+    }
+}
+
+fn parse_stage(s: &str) -> OpportunityStage {
+    match s.trim_matches('"') {
+        "discovered" => OpportunityStage::Discovered,
+        "deduped" => OpportunityStage::Deduped,
+        "scored" => OpportunityStage::Scored,
+        "researched" => OpportunityStage::Researched,
+        "drafted" => OpportunityStage::Drafted,
+        "pending_approval" => OpportunityStage::PendingApproval,
+        "approved" => OpportunityStage::Approved,
+        "acted" => OpportunityStage::Acted,
+        "tracking" => OpportunityStage::Tracking,
+        "follow_up" => OpportunityStage::FollowUp,
+        "completed" => OpportunityStage::Completed,
+        "skipped" => OpportunityStage::Skipped,
+        "failed" => OpportunityStage::Failed,
+        _ => OpportunityStage::Discovered,
     }
 }
 
@@ -162,7 +318,6 @@ impl OpportunityRepo {
 mod tests {
     use super::*;
     use crate::Database;
-    use get_hired_core::types::SourceKind;
 
     #[tokio::test]
     async fn test_opportunity_crud_and_dedupe() {
@@ -180,7 +335,7 @@ mod tests {
         assert!(!OpportunityRepo::insert(db.pool(), &opp_dup).await.unwrap());
 
         assert!(
-            OpportunityRepo::exists_by_source(db.pool(), "yc_directory", "yc-acme-1")
+            OpportunityRepo::exists_by_company_and_title(db.pool(), "acme ai", "Rust Engineer")
                 .await
                 .unwrap()
         );
@@ -198,13 +353,20 @@ mod tests {
         assert_eq!(loaded.score, Some(0.92));
         assert_eq!(loaded.stage, "scored");
 
+        let digest_items = OpportunityRepo::top_for_digest(db.pool(), 0.7, 10)
+            .await
+            .unwrap();
+        assert_eq!(digest_items.len(), 1);
+
+        let domain = OpportunityRepo::row_to_domain(&loaded).unwrap();
+        assert_eq!(domain.company, "Acme AI");
+        assert_eq!(domain.stage, OpportunityStage::Scored);
+
         OpportunityRepo::update_stage(db.pool(), &id, OpportunityStage::Approved)
             .await
             .unwrap();
-        let approved = OpportunityRepo::by_stage(db.pool(), OpportunityStage::Approved)
-            .await
-            .unwrap();
-        assert_eq!(approved.len(), 1);
+        let counts = OpportunityRepo::count_by_stage(db.pool()).await.unwrap();
+        assert_eq!(counts, vec![("approved".to_string(), 1)]);
 
         db.close().await;
     }
