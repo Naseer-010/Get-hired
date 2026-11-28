@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod profile;
+pub mod runtime;
 pub mod tui;
 
 use clap::{Parser, Subcommand};
@@ -9,8 +10,8 @@ use clap::{Parser, Subcommand};
 /// get-hired: An agentic job search harness.
 ///
 /// Discovers startups, YC companies, and job opportunities,
-/// researches them, drafts personalized outreach, and manages
-/// the entire application pipeline — controlled via CLI/TUI and Telegram.
+/// researches them, scores them, and sends daily Telegram digests
+/// — controlled via CLI/TUI and Telegram.
 #[derive(Parser, Debug)]
 #[command(name = "get-hired", version, about, long_about = None)]
 #[command(propagate_version = true)]
@@ -46,21 +47,39 @@ pub enum Commands {
         action: ProfileAction,
     },
 
-    /// Start the agent server (pipeline + Telegram + scheduler)
+    /// Manage discovery sources (YC, HN, Greenhouse, Lever, Ashby, Workable, RSS)
+    Sources {
+        #[command(subcommand)]
+        action: SourcesAction,
+    },
+
+    /// Start the agent server (cron scheduler + Telegram bot + pipeline)
     Serve {
         /// Run in foreground
         #[arg(long)]
         foreground: bool,
+        /// Use offline faux sources and faux LLM (for safe testing)
+        #[arg(long)]
+        faux: bool,
     },
 
-    /// Run the pipeline once (discover -> score -> research -> draft)
+    /// Run the pipeline once (discover -> score -> research -> digest)
     Run {
-        /// Only run specific stages
-        #[arg(long)]
+        /// Specific comma-separated stages to run: discover,score,research,digest
+        #[arg(long, value_delimiter = ',')]
         stages: Option<Vec<String>>,
-        /// Maximum opportunities to process
-        #[arg(long, default_value = "20")]
+        /// Maximum opportunities to fetch/process per stage
+        #[arg(long, default_value = "25")]
         limit: usize,
+        /// Use offline FauxSource and FauxProvider instead of live HTTP/LLM APIs
+        #[arg(long)]
+        faux: bool,
+        /// Deliver Telegram digest at the end of the run (if Telegram is configured)
+        #[arg(long)]
+        send_digest: bool,
+        /// Optional keyword filters passed to sources
+        #[arg(long)]
+        filter: Vec<String>,
     },
 
     /// Show current status and statistics
@@ -75,7 +94,7 @@ pub enum Commands {
         action: LlmAction,
     },
 
-    /// Manage Telegram bot connection
+    /// Manage Telegram bot connection and digest delivery
     Telegram {
         #[command(subcommand)]
         action: TelegramAction,
@@ -141,6 +160,44 @@ pub enum ProfileAction {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum SourcesAction {
+    /// List configured discovery sources and ATS boards
+    List,
+    /// Add an ATS board, YC batch, RSS feed, or keyword filter
+    Add {
+        /// Kind: greenhouse, lever, ashby, workable, rss, yc-batch, keyword
+        kind: String,
+        /// Board slug, feed URL, batch (e.g. W25), or keyword
+        value: String,
+    },
+    /// Remove an ATS board, YC batch, RSS feed, or keyword filter
+    Remove {
+        /// Kind: greenhouse, lever, ashby, workable, rss, yc-batch, keyword
+        kind: String,
+        /// Value to remove
+        value: String,
+    },
+    /// Enable or disable a built-in source (yc, hn)
+    Toggle {
+        /// Source: yc, hn
+        source: String,
+        /// Enable (`true`) or disable (`false`)
+        enabled: bool,
+    },
+    /// Fetch and preview live items from a source without saving to DB
+    Test {
+        /// Source: yc, hn, greenhouse, lever, ashby, workable, rss, faux
+        source: String,
+        /// Maximum items to display
+        #[arg(long, default_value = "5")]
+        limit: usize,
+        /// Optional keyword filter
+        #[arg(long)]
+        filter: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum LlmAction {
     /// Test connection to configured LLM providers
     Test {
@@ -178,8 +235,21 @@ pub enum TelegramAction {
         #[arg(long)]
         chat_id: Option<i64>,
     },
-    /// Test the Telegram bot connection via Bot API getMe
-    Test,
+    /// Test the Telegram bot connection via Bot API getMe (and optionally send a test message)
+    Test {
+        /// Send a verification message to the configured chat_id
+        #[arg(long)]
+        send_sample: bool,
+    },
+    /// Send the daily digest immediately to Telegram (or preview in stdout if --preview)
+    Digest {
+        /// Print formatted digest cards locally without calling Telegram API
+        #[arg(long)]
+        preview: bool,
+        /// Maximum opportunities in digest
+        #[arg(long, default_value = "10")]
+        limit: usize,
+    },
     /// Show current Telegram configuration
     Show,
 }

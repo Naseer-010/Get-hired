@@ -2,23 +2,34 @@
 //!
 //! Routes CLI commands to their handlers and manages the application lifecycle.
 
+use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Deserialize;
+use tokio_stream::StreamExt;
 use tracing::{info, warn};
 use tracing_subscriber::{fmt, EnvFilter};
 
+use get_hired_channels::{format_digest_messages, MockChannel, TelegramChannel};
 use get_hired_cli::config::{mask_secret, AppConfig};
 use get_hired_cli::{
-    profile, tui, Cli, Commands, ConfigAction, LlmAction, ProfileAction, TelegramAction,
+    profile, runtime, tui, Cli, Commands, ConfigAction, LlmAction, ProfileAction, SourcesAction,
+    TelegramAction,
 };
+use get_hired_core::traits::{Channel, Outbound, OutboundKind, Source, SourceContext};
+use get_hired_llm::build_provider;
 use get_hired_llm::config::LlmConfig;
 use get_hired_llm::faux::FauxProvider;
 use get_hired_llm::provider::{ChatMessage, CompletionRequest, EmbeddingRequest, LlmProvider};
-use get_hired_llm::build_provider;
+use get_hired_pipeline::{start_scheduler, RunOptions};
+use get_hired_sources::{
+    AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
+    YcSource, DEFAULT_YC_HIRING_URL,
+};
 use get_hired_store::repos::{AuditRepo, EvidenceRepo, OpportunityRepo, ProfileRepo};
 use get_hired_store::Database;
 
@@ -46,8 +57,15 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Init { path } => cmd_init(&path, cfg_path, &config).await,
         Commands::Profile { action } => cmd_profile(action, &config).await,
-        Commands::Serve { foreground } => cmd_serve(foreground, &config).await,
-        Commands::Run { stages, limit } => cmd_run(stages, limit, &config).await,
+        Commands::Sources { action } => cmd_sources(action, cfg_path, &mut config).await,
+        Commands::Serve { foreground, faux } => cmd_serve(foreground, faux, &config).await,
+        Commands::Run {
+            stages,
+            limit,
+            faux,
+            send_digest,
+            filter,
+        } => cmd_run(stages, limit, faux, send_digest, filter, &config).await,
         Commands::Status => cmd_status(&config).await,
         Commands::Tui => cmd_tui(&config).await,
         Commands::Llm { action } => cmd_llm(action, cfg_path, &mut config).await,
@@ -107,8 +125,9 @@ async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Resu
         "  4. Ingest profile:      get-hired profile ingest {}",
         profile_path.display()
     );
-    println!("  5. Open TUI dashboard:  get-hired tui");
-    println!("  6. Start agent server:  get-hired serve --foreground");
+    println!("  5. Run pipeline:        get-hired run --faux");
+    println!("  6. Open TUI dashboard:  get-hired tui");
+    println!("  7. Start agent server:  get-hired serve --foreground");
 
     Ok(())
 }
@@ -122,16 +141,16 @@ async fn cmd_profile(action: ProfileAction, config: &AppConfig) -> Result<()> {
             no_embed,
         } => {
             let db = Database::new(&config.database_path).await?;
-            let owned_parser: Option<std::sync::Arc<dyn LlmProvider>> = if faux {
-                Some(std::sync::Arc::new(FauxProvider::new()))
+            let owned_parser: Option<Arc<dyn LlmProvider>> = if faux {
+                Some(Arc::new(FauxProvider::new()))
             } else {
                 build_provider(&config.drafting_llm).ok()
             };
 
-            let owned_embed: Option<std::sync::Arc<dyn LlmProvider>> = if no_embed {
+            let owned_embed: Option<Arc<dyn LlmProvider>> = if no_embed {
                 None
             } else if faux {
-                Some(std::sync::Arc::new(FauxProvider::new()))
+                Some(Arc::new(FauxProvider::new()))
             } else {
                 build_provider(&config.embedding_llm).ok()
             };
@@ -241,39 +260,266 @@ async fn cmd_profile(action: ProfileAction, config: &AppConfig) -> Result<()> {
     }
 }
 
-/// Start the agent server.
-async fn cmd_serve(foreground: bool, config: &AppConfig) -> Result<()> {
+/// Source discovery configuration & preview commands.
+async fn cmd_sources(
+    action: SourcesAction,
+    cli_cfg: Option<&str>,
+    config: &mut AppConfig,
+) -> Result<()> {
+    match action {
+        SourcesAction::List => {
+            let s = &config.sources;
+            println!("\nConfigured Discovery Sources:\n");
+            println!("  YC Directory:      {} (batches: {:?})", s.yc_enabled, s.yc_batches);
+            println!("  HN Who is Hiring:  {}", s.hn_enabled);
+            println!("  Greenhouse boards: {:?}", s.greenhouse_boards);
+            println!("  Lever companies:   {:?}", s.lever_companies);
+            println!("  Ashby boards:      {:?}", s.ashby_boards);
+            println!("  Workable accounts: {:?}", s.workable_accounts);
+            println!("  RSS feeds:         {:?}", s.rss_feeds);
+            println!("  Keyword filters:   {:?}", s.keywords);
+            Ok(())
+        }
+        SourcesAction::Add { kind, value } => {
+            let list = source_vec_mut(&mut config.sources, &kind)?;
+            if !list.contains(&value) {
+                list.push(value.clone());
+            }
+            let saved = config.save(cli_cfg)?;
+            println!("Added '{}' to {} in {}", value, kind, saved.display());
+            Ok(())
+        }
+        SourcesAction::Remove { kind, value } => {
+            let list = source_vec_mut(&mut config.sources, &kind)?;
+            list.retain(|item| item != &value);
+            let saved = config.save(cli_cfg)?;
+            println!("Removed '{}' from {} in {}", value, kind, saved.display());
+            Ok(())
+        }
+        SourcesAction::Toggle { source, enabled } => {
+            match source.to_lowercase().as_str() {
+                "yc" | "yc_directory" => config.sources.yc_enabled = enabled,
+                "hn" | "hacker_news" => config.sources.hn_enabled = enabled,
+                other => anyhow::bail!("Unknown built-in source '{}'. Use 'yc' or 'hn'.", other),
+            }
+            let saved = config.save(cli_cfg)?;
+            println!("Set {} enabled={} in {}", source, enabled, saved.display());
+            Ok(())
+        }
+        SourcesAction::Test {
+            source,
+            limit,
+            filter,
+        } => {
+            let src: Arc<dyn Source> = match source.to_lowercase().as_str() {
+                "yc" | "yc_directory" => Arc::new(YcSource::with_endpoint(
+                    DEFAULT_YC_HIRING_URL,
+                    config.sources.yc_batches.clone(),
+                )?),
+                "hn" | "hacker_news" => Arc::new(HnSource::new()?),
+                "greenhouse" => Arc::new(GreenhouseSource::new(
+                    config.sources.greenhouse_boards.clone(),
+                )?),
+                "lever" => Arc::new(LeverSource::new(config.sources.lever_companies.clone())?),
+                "ashby" => Arc::new(AshbySource::new(config.sources.ashby_boards.clone())?),
+                "workable" => Arc::new(WorkableSource::new(
+                    config.sources.workable_accounts.clone(),
+                )?),
+                "rss" => Arc::new(RssSource::new(config.sources.rss_feeds.clone())?),
+                "faux" => Arc::new(FauxSource::new()),
+                other => anyhow::bail!(
+                    "Unknown source '{}'. Use yc, hn, greenhouse, lever, ashby, workable, rss, or faux.",
+                    other
+                ),
+            };
+
+            let ctx = SourceContext {
+                last_fetch: None,
+                max_results: limit,
+                filters: filter,
+            };
+            let items = src.fetch(&ctx).await?;
+            println!("\nFetched {} items from {}:\n", items.len(), src.name());
+            for item in items {
+                println!(
+                    "  • {} — {} ({})",
+                    item.company,
+                    item.title,
+                    item.url.as_deref().unwrap_or("-")
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn source_vec_mut<'a>(
+    sources: &'a mut get_hired_cli::config::SourcesConfig,
+    kind: &str,
+) -> Result<&'a mut Vec<String>> {
+    match kind.to_lowercase().as_str() {
+        "greenhouse" => Ok(&mut sources.greenhouse_boards),
+        "lever" => Ok(&mut sources.lever_companies),
+        "ashby" => Ok(&mut sources.ashby_boards),
+        "workable" => Ok(&mut sources.workable_accounts),
+        "rss" => Ok(&mut sources.rss_feeds),
+        "yc-batch" => Ok(&mut sources.yc_batches),
+        "keyword" => Ok(&mut sources.keywords),
+        other => anyhow::bail!(
+            "Unknown source kind '{}'. Expected greenhouse, lever, ashby, workable, rss, yc-batch, or keyword.",
+            other
+        ),
+    }
+}
+
+/// Start the long-running agent server (scheduler + Telegram bot + pipeline).
+async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<()> {
     if !foreground {
-        warn!("Daemon mode not yet implemented. Running in foreground.");
+        warn!("Background daemonization not enabled; running in foreground.");
     }
 
+    let db = Database::new(&config.database_path).await?;
+    let (pipeline, tg_opt) = runtime::build_pipeline(config, &db, faux, None).await?;
+
     println!("Starting get-hired agent server...");
-    println!("   Database:  {}", config.database_path);
-    println!("   Dry-run:   {}", config.dry_run);
+    println!("   Database:       {}", config.database_path);
+    println!("   Dry-run:        {}", config.dry_run);
+    println!("   Faux mode:      {}", faux);
     println!(
-        "   Telegram:  {}",
-        if config.telegram.enabled {
-            "configured"
+        "   Discover cron:  {}",
+        config.schedule.discover_cron
+    );
+    println!("   Digest cron:    {}", config.schedule.digest_cron);
+    println!(
+        "   Telegram:       {}",
+        if tg_opt.is_some() {
+            "connected (polling)"
         } else {
             "disabled"
         }
     );
 
-    let _db = Database::new(&config.database_path).await?;
+    let mut sched = start_scheduler(pipeline.clone(), &config.schedule).await?;
 
-    println!("\nPipeline engine and Telegram digest loop will be wired in Goal 2.");
-    println!("   Press Ctrl+C to stop.\n");
+    let mut tg_poll_handle = None;
+    let mut inbound_task = None;
+    if let Some(tg) = tg_opt {
+        tg_poll_handle = Some(tg.spawn_polling());
+        let mut events = tg.events();
+        let p_clone = pipeline.clone();
+        inbound_task = Some(tokio::spawn(async move {
+            while let Some(ev) = events.next().await {
+                p_clone.handle_inbound(ev).await;
+            }
+        }));
+    }
 
+    println!("\nAgent server running (Goal 2 digest-only mode). Press Ctrl+C to stop.\n");
     tokio::signal::ctrl_c().await?;
-    println!("\nAgent server stopped.");
+
+    println!("\nShutting down agent server...");
+    let _ = sched.shutdown().await;
+    if let Some(h) = tg_poll_handle {
+        h.abort();
+    }
+    if let Some(h) = inbound_task {
+        h.abort();
+    }
+    db.close().await;
+    println!("Agent server stopped.");
 
     Ok(())
 }
 
 /// Run the pipeline once.
-async fn cmd_run(_stages: Option<Vec<String>>, _limit: usize, config: &AppConfig) -> Result<()> {
-    let _db = Database::new(&config.database_path).await?;
-    println!("Pipeline execution will be implemented in Goal 2 (Sources, Scoring & Dossier).");
+async fn cmd_run(
+    stages: Option<Vec<String>>,
+    limit: usize,
+    faux: bool,
+    send_digest: bool,
+    filter: Vec<String>,
+    config: &AppConfig,
+) -> Result<()> {
+    let db = Database::new(&config.database_path).await?;
+
+    let mut opts = match stages {
+        Some(list) => {
+            let lower: Vec<String> = list.into_iter().map(|s| s.to_lowercase()).collect();
+            RunOptions {
+                run_discover: lower.iter().any(|s| s == "discover"),
+                run_score: lower.iter().any(|s| s == "score"),
+                run_research: lower.iter().any(|s| s == "research"),
+                send_digest: send_digest || lower.iter().any(|s| s == "digest"),
+                limit,
+                digest_limit: config.schedule.digest_limit,
+                filters: if filter.is_empty() {
+                    config.sources.keywords.clone()
+                } else {
+                    filter
+                },
+            }
+        }
+        None => RunOptions {
+            run_discover: true,
+            run_score: true,
+            run_research: true,
+            send_digest,
+            limit,
+            digest_limit: config.schedule.digest_limit,
+            filters: if filter.is_empty() {
+                config.sources.keywords.clone()
+            } else {
+                filter
+            },
+        },
+    };
+
+    // In faux mode without a live Telegram token, attach MockChannel when send_digest is requested
+    let mock_ch = if faux && opts.send_digest {
+        Some(Arc::new(MockChannel::new()))
+    } else {
+        None
+    };
+
+    let override_ch: Option<Arc<dyn Channel>> = mock_ch
+        .as_ref()
+        .map(|m| m.clone() as Arc<dyn Channel>);
+
+    if opts.send_digest && !faux && !config.telegram.enabled {
+        warn!("--send-digest requested but Telegram is disabled; skipping delivery.");
+        opts.send_digest = false;
+    }
+
+    let (pipeline, _) = runtime::build_pipeline(config, &db, faux, override_ch).await?;
+    let report = pipeline.run_once(&opts).await?;
+
+    println!("\nPipeline Run Complete (faux={}):", faux);
+    println!("   Discovered:              {}", report.discovered);
+    println!("   Deduped (skipped):       {}", report.deduped_skipped);
+    println!("   Scored:                  {}", report.scored);
+    println!("   Above threshold:         {}", report.above_threshold);
+    println!("   Below threshold skipped: {}", report.below_threshold_skipped);
+    println!("   Dossiers researched:     {}", report.researched);
+    println!("   Digest items delivered:  {}", report.digest_items_sent);
+
+    if let Some(m) = mock_ch {
+        let msgs = m.sent_messages();
+        if !msgs.is_empty() {
+            println!("\n--- Mock Telegram Digest Preview ---");
+            for msg in msgs {
+                println!("{}", msg.text);
+            }
+        }
+    }
+
+    if !report.errors.is_empty() {
+        println!("\nWarnings/Errors ({}):", report.errors.len());
+        for err in &report.errors {
+            println!("   * {}", err);
+        }
+    }
+
+    db.close().await;
     Ok(())
 }
 
@@ -281,6 +527,7 @@ async fn cmd_run(_stages: Option<Vec<String>>, _limit: usize, config: &AppConfig
 async fn cmd_status(config: &AppConfig) -> Result<()> {
     let db = Database::new(&config.database_path).await?;
     let recent = OpportunityRepo::recent(db.pool(), 5).await?;
+    let stage_counts = OpportunityRepo::count_by_stage(db.pool()).await?;
     let audit = AuditRepo::recent(db.pool(), 5).await?;
     let evidence_count = EvidenceRepo::all(db.pool()).await?.len();
     let profile = ProfileRepo::load(db.pool()).await?;
@@ -304,15 +551,37 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
             "disabled"
         }
     );
+    println!(
+        "   Sources:       yc={} hn={} gh={} lever={} ashby={} workable={} rss={}",
+        config.sources.yc_enabled,
+        config.sources.hn_enabled,
+        config.sources.greenhouse_boards.len(),
+        config.sources.lever_companies.len(),
+        config.sources.ashby_boards.len(),
+        config.sources.workable_accounts.len(),
+        config.sources.rss_feeds.len()
+    );
+
+    if !stage_counts.is_empty() {
+        let summary: Vec<String> = stage_counts
+            .into_iter()
+            .map(|(s, c)| format!("{}={}", s, c))
+            .collect();
+        println!("   Pipeline:      {}", summary.join(" | "));
+    }
 
     if recent.is_empty() {
         println!("\n   No opportunities discovered yet.");
     } else {
         println!("\n   Recent opportunities:");
         for opp in &recent {
+            let score = opp
+                .score
+                .map(|s| format!(" ({:.0}%)", s * 100.0))
+                .unwrap_or_default();
             println!(
-                "     * [{}] {} at {} ({})",
-                opp.stage, opp.title, opp.company, opp.source
+                "     * [{}]{} {} at {} ({})",
+                opp.stage, score, opp.title, opp.company, opp.source
             );
         }
     }
@@ -392,10 +661,9 @@ async fn cmd_llm(
             ] {
                 match build_provider(cfg) {
                     Ok(provider) => match provider.health_check().await {
-                        Ok(()) => println!(
-                            "  [OK] {} ({} / {})",
-                            label, cfg.provider, cfg.model
-                        ),
+                        Ok(()) => {
+                            println!("  [OK] {} ({} / {})", label, cfg.provider, cfg.model)
+                        }
                         Err(e) => println!(
                             "  [WARN] {} ({} / {}): {}",
                             label, cfg.provider, cfg.model, e
@@ -533,12 +801,14 @@ async fn cmd_telegram(
             if let Some(cid) = config.telegram.chat_id {
                 println!("   Chat ID:   {}", cid);
             } else {
-                println!("   Tip: pass --chat-id <ID> or set telegram.chat_id in config.toml");
+                println!(
+                    "   Tip: message /start to your bot, then save your chat ID with --chat-id <ID>"
+                );
             }
             println!("   Test with: get-hired telegram test");
             Ok(())
         }
-        TelegramAction::Test => {
+        TelegramAction::Test { send_sample } => {
             let token = config
                 .telegram
                 .bot_token
@@ -574,9 +844,55 @@ async fn cmd_telegram(
             } else {
                 anyhow::bail!(
                     "Telegram API rejected token: {}",
-                    resp.description.unwrap_or_else(|| "unknown error".to_string())
+                    resp.description
+                        .unwrap_or_else(|| "unknown error".to_string())
                 );
             }
+
+            if send_sample {
+                let tg = TelegramChannel::new(token, config.telegram.chat_id);
+                tg.send(Outbound {
+                    kind: OutboundKind::StatusUpdate,
+                    text: "<b>get-hired</b> Telegram connection verified!".to_string(),
+                    buttons: vec![],
+                    metadata: None,
+                })
+                .await?;
+                println!("Sent verification message to chat_id {:?}", config.telegram.chat_id);
+            }
+            Ok(())
+        }
+        TelegramAction::Digest { preview, limit } => {
+            let db = Database::new(&config.database_path).await?;
+            let (pipeline, tg_opt) = runtime::build_pipeline(config, &db, preview, None).await?;
+            let profile = ProfileRepo::load(db.pool()).await?;
+            let min_score = profile
+                .as_ref()
+                .map(|p| p.safety_limits.min_score_threshold)
+                .unwrap_or(0.7);
+            let items = pipeline
+                .build_digest_items(min_score, limit as i64, &HashMap::new())
+                .await?;
+            let messages = format_digest_messages(&items, config.dry_run);
+
+            if preview {
+                println!("\n--- Telegram Digest Preview ({} items) ---", items.len());
+                for msg in &messages {
+                    println!("{}\n", msg.text);
+                }
+            } else {
+                let tg = tg_opt.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Telegram is not configured. Run `get-hired telegram setup <TOKEN> --chat-id <ID>` or pass --preview"
+                    )
+                })?;
+                for msg in messages {
+                    tg.send(msg).await?;
+                }
+                println!("Sent Telegram digest ({} items).", items.len());
+            }
+
+            db.close().await;
             Ok(())
         }
         TelegramAction::Show => {
@@ -623,16 +939,20 @@ fn cmd_config(action: ConfigAction, cli_cfg: Option<&str>, config: &AppConfig) -
         ConfigAction::Show => {
             let mut sanitized = config.clone();
             if sanitized.scoring_llm.api_key.is_some() {
-                sanitized.scoring_llm.api_key = Some(mask_secret(config.scoring_llm.api_key.as_deref()));
+                sanitized.scoring_llm.api_key =
+                    Some(mask_secret(config.scoring_llm.api_key.as_deref()));
             }
             if sanitized.drafting_llm.api_key.is_some() {
-                sanitized.drafting_llm.api_key = Some(mask_secret(config.drafting_llm.api_key.as_deref()));
+                sanitized.drafting_llm.api_key =
+                    Some(mask_secret(config.drafting_llm.api_key.as_deref()));
             }
             if sanitized.embedding_llm.api_key.is_some() {
-                sanitized.embedding_llm.api_key = Some(mask_secret(config.embedding_llm.api_key.as_deref()));
+                sanitized.embedding_llm.api_key =
+                    Some(mask_secret(config.embedding_llm.api_key.as_deref()));
             }
             if sanitized.telegram.bot_token.is_some() {
-                sanitized.telegram.bot_token = Some(mask_secret(config.telegram.bot_token.as_deref()));
+                sanitized.telegram.bot_token =
+                    Some(mask_secret(config.telegram.bot_token.as_deref()));
             }
             let resolved = toml::to_string_pretty(&sanitized)?;
             println!("{}", resolved);
@@ -781,4 +1101,3 @@ async fn cmd_audit(limit: i64, kind: Option<&str>, config: &AppConfig) -> Result
     db.close().await;
     Ok(())
 }
-
