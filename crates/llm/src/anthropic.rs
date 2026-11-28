@@ -21,10 +21,28 @@ impl AnthropicProvider {
         Ok(Self { client, config })
     }
 
+    fn base_url(&self) -> &str {
+        self.config
+            .base_url
+            .as_deref()
+            .unwrap_or("https://api.anthropic.com")
+            .trim_end_matches('/')
+    }
+
     fn api_key(&self) -> anyhow::Result<String> {
-        self.config.api_key.clone()
-            .or_else(|| std::env::var("ANTHROPIC_API_KEY").ok())
-            .ok_or_else(|| anyhow::anyhow!("No API key configured. Set api_key in config or ANTHROPIC_API_KEY env var"))
+        if let Some(ref key) = self.config.api_key {
+            if !key.trim().is_empty() {
+                return Ok(key.clone());
+            }
+        }
+        std::env::var("ANTHROPIC_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "No API key configured. Set api_key in config or ANTHROPIC_API_KEY env var"
+                )
+            })
     }
 }
 
@@ -75,20 +93,35 @@ impl LlmProvider for AnthropicProvider {
     #[instrument(skip(self, request), fields(model = %self.config.model))]
     async fn complete(&self, request: CompletionRequest) -> anyhow::Result<CompletionResponse> {
         let api_key = self.api_key()?;
-        let url = "https://api.anthropic.com/v1/messages";
+        let url = format!("{}/v1/messages", self.base_url());
 
-        // Extract system message
-        let system = request.messages.iter()
+        // Extract system message, appending JSON schema guidance if requested
+        let mut system = request
+            .messages
+            .iter()
             .find(|m| m.role == MessageRole::System)
             .map(|m| m.content.clone());
 
-        let messages: Vec<ClaudeMessage> = request.messages.iter()
+        if let Some(ref schema) = request.json_schema {
+            let schema_hint = format!(
+                "Respond ONLY with valid JSON matching this schema (no markdown code fences):\n{}",
+                serde_json::to_string_pretty(schema).unwrap_or_default()
+            );
+            system = Some(match system {
+                Some(existing) => format!("{}\n\n{}", existing, schema_hint),
+                None => schema_hint,
+            });
+        }
+
+        let messages: Vec<ClaudeMessage> = request
+            .messages
+            .iter()
             .filter(|m| m.role != MessageRole::System)
             .map(|m| ClaudeMessage {
                 role: match m.role {
                     MessageRole::User => "user".to_string(),
                     MessageRole::Assistant => "assistant".to_string(),
-                    _ => "user".to_string(),
+                    MessageRole::System => "user".to_string(),
                 },
                 content: m.content.clone(),
             })
@@ -103,10 +136,11 @@ impl LlmProvider for AnthropicProvider {
             stop_sequences: request.stop,
         };
 
-        debug!("Sending completion request to Anthropic");
+        debug!("Sending completion request to Anthropic ({})", url);
 
-        let response = self.client
-            .post(url)
+        let response = self
+            .client
+            .post(&url)
             .header("x-api-key", &api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
@@ -122,7 +156,9 @@ impl LlmProvider for AnthropicProvider {
 
         let claude_response: ClaudeResponse = response.json().await?;
 
-        let content = claude_response.content.into_iter()
+        let content = claude_response
+            .content
+            .into_iter()
             .map(|c| c.text)
             .collect::<Vec<_>>()
             .join("");
@@ -133,22 +169,22 @@ impl LlmProvider for AnthropicProvider {
             usage: TokenUsage {
                 prompt_tokens: claude_response.usage.input_tokens,
                 completion_tokens: claude_response.usage.output_tokens,
-                total_tokens: claude_response.usage.input_tokens + claude_response.usage.output_tokens,
+                total_tokens: claude_response.usage.input_tokens
+                    + claude_response.usage.output_tokens,
             },
             finish_reason: claude_response.stop_reason,
         })
     }
 
     async fn embed(&self, _request: EmbeddingRequest) -> anyhow::Result<EmbeddingResponse> {
-        anyhow::bail!("Anthropic does not support embeddings. Use OpenAI or another provider for embeddings.")
+        anyhow::bail!(
+            "Anthropic does not support embeddings. Configure an OpenAI-compatible or faux embedding_llm provider."
+        )
     }
 
     async fn health_check(&self) -> anyhow::Result<()> {
-        // Simple ping: try a minimal completion
-        let request = CompletionRequest::new(vec![
-            ChatMessage::user("ping"),
-        ]).with_max_tokens(5);
-
+        let request =
+            CompletionRequest::new(vec![ChatMessage::user("ping")]).with_max_tokens(5);
         self.complete(request).await?;
         Ok(())
     }
