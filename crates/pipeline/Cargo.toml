@@ -4,3 +4,20 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+get-hired-core = { workspace = true }
+get-hired-llm = { workspace = true }
+get-hired-store = { workspace = true }
+get-hired-outreach = { workspace = true }
+get-hired-channels = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-cron-scheduler = { workspace = true }
+tokio-stream = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+get-hired-sources = { workspace = true }
