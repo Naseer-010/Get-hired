@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use get_hired_core::types::{SafetyLimits, ScoringRubric};
 use get_hired_llm::config::{LlmConfig, LlmRole};
+use get_hired_pipeline::ScheduleConfig;
 
 /// Top-level application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +31,10 @@ pub struct AppConfig {
     pub embedding_llm: LlmConfig,
     /// Telegram bot configuration
     pub telegram: TelegramConfig,
+    /// Enabled discovery sources and ATS boards
+    pub sources: SourcesConfig,
+    /// Cron schedule configuration
+    pub schedule: ScheduleConfig,
     /// Safety limits
     pub safety: SafetyLimits,
     /// Scoring rubric
@@ -50,6 +55,37 @@ pub struct TelegramConfig {
     pub chat_id: Option<i64>,
     /// Whether Telegram integration is enabled
     pub enabled: bool,
+}
+
+/// Configured discovery sources (YC, HN, ATS boards, Funding RSS).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourcesConfig {
+    pub yc_enabled: bool,
+    pub yc_batches: Vec<String>,
+    pub hn_enabled: bool,
+    pub greenhouse_boards: Vec<String>,
+    pub lever_companies: Vec<String>,
+    pub ashby_boards: Vec<String>,
+    pub workable_accounts: Vec<String>,
+    pub rss_feeds: Vec<String>,
+    pub keywords: Vec<String>,
+}
+
+impl Default for SourcesConfig {
+    fn default() -> Self {
+        Self {
+            yc_enabled: true,
+            yc_batches: vec![],
+            hn_enabled: true,
+            greenhouse_boards: vec![],
+            lever_companies: vec![],
+            ashby_boards: vec![],
+            workable_accounts: vec![],
+            rss_feeds: vec![],
+            keywords: vec![],
+        }
+    }
 }
 
 impl Default for AppConfig {
@@ -86,6 +122,8 @@ impl Default for AppConfig {
                 role: LlmRole::Embedding,
             },
             telegram: TelegramConfig::default(),
+            sources: SourcesConfig::default(),
+            schedule: ScheduleConfig::default(),
             safety: SafetyLimits::default(),
             scoring: ScoringRubric::default(),
             profile_path: None,
@@ -224,6 +262,7 @@ mod tests {
         cfg.scoring_llm.api_key = Some("sk-or-v1-secret1234".to_string());
         cfg.telegram.enabled = true;
         cfg.telegram.bot_token = Some("123456:ABC-DEF".to_string());
+        cfg.sources.greenhouse_boards = vec!["stripe".to_string()];
         cfg.save(Some(cfg_str)).unwrap();
 
         let loaded = AppConfig::load(Some(cfg_str)).unwrap();
@@ -233,6 +272,7 @@ mod tests {
             Some("sk-or-v1-secret1234")
         );
         assert!(loaded.telegram.enabled);
+        assert_eq!(loaded.sources.greenhouse_boards, vec!["stripe".to_string()]);
         assert_eq!(mask_secret(loaded.scoring_llm.api_key.as_deref()), "sk-o...1234");
 
         let _ = std::fs::remove_dir_all(dir);

@@ -11,7 +11,12 @@ path = "src/main.rs"
 get-hired-core = { workspace = true }
 get-hired-llm = { workspace = true }
 get-hired-store = { workspace = true }
+get-hired-sources = { workspace = true }
+get-hired-outreach = { workspace = true }
+get-hired-channels = { workspace = true }
+get-hired-pipeline = { workspace = true }
 tokio = { workspace = true }
+tokio-stream = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -23,6 +28,7 @@ toml = { workspace = true }
 crossterm = { workspace = true }
 ratatui = { workspace = true }
 reqwest = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
 uuid = { workspace = true }

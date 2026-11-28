@@ -1,7 +1,8 @@
 //! Interactive Terminal UI (TUI) dashboard using ratatui + crossterm.
 //!
-//! Provides live inspection of workspace status, user profile, evidence bank,
-//! BYO LLM & Telegram settings, and the append-only audit log.
+//! Provides live inspection of workspace status, discovered/scored/researched
+//! opportunities with dossier hooks & Selection Coach tips, user profile &
+//! evidence bank, BYO LLM & Telegram settings, and the append-only audit log.
 
 use std::io;
 use std::time::Duration;
@@ -20,8 +21,11 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs, Wrap};
 use ratatui::{Frame, Terminal};
 
 use get_hired_core::profile::UserProfile;
+use get_hired_core::types::{Contact, Dossier};
 use get_hired_store::models::{AuditLogRow, EvidenceRow, OpportunityRow};
-use get_hired_store::repos::{AuditRepo, EvidenceRepo, OpportunityRepo, ProfileRepo};
+use get_hired_store::repos::{
+    AuditRepo, ContactRepo, DossierRepo, EvidenceRepo, OpportunityRepo, ProfileRepo,
+};
 use get_hired_store::Database;
 
 use crate::config::{mask_secret, AppConfig};
@@ -29,6 +33,7 @@ use crate::config::{mask_secret, AppConfig};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Dashboard,
+    Opportunities,
     ProfileEvidence,
     ConfigKeys,
     AuditLog,
@@ -38,24 +43,27 @@ impl Tab {
     fn titles() -> Vec<&'static str> {
         vec![
             "[1] Dashboard",
-            "[2] Profile & Evidence",
-            "[3] LLM & Telegram",
-            "[4] Audit Log",
+            "[2] Opportunities",
+            "[3] Profile & Evidence",
+            "[4] LLM & Telegram",
+            "[5] Audit Log",
         ]
     }
 
     fn index(self) -> usize {
         match self {
             Self::Dashboard => 0,
-            Self::ProfileEvidence => 1,
-            Self::ConfigKeys => 2,
-            Self::AuditLog => 3,
+            Self::Opportunities => 1,
+            Self::ProfileEvidence => 2,
+            Self::ConfigKeys => 3,
+            Self::AuditLog => 4,
         }
     }
 
     fn next(self) -> Self {
         match self {
-            Self::Dashboard => Self::ProfileEvidence,
+            Self::Dashboard => Self::Opportunities,
+            Self::Opportunities => Self::ProfileEvidence,
             Self::ProfileEvidence => Self::ConfigKeys,
             Self::ConfigKeys => Self::AuditLog,
             Self::AuditLog => Self::Dashboard,
@@ -65,19 +73,29 @@ impl Tab {
     fn prev(self) -> Self {
         match self {
             Self::Dashboard => Self::AuditLog,
-            Self::ProfileEvidence => Self::Dashboard,
+            Self::Opportunities => Self::Dashboard,
+            Self::ProfileEvidence => Self::Opportunities,
             Self::ConfigKeys => Self::ProfileEvidence,
             Self::AuditLog => Self::ConfigKeys,
         }
     }
 }
 
+struct OpportunityDetail {
+    dossier: Option<Dossier>,
+    contacts: Vec<Contact>,
+}
+
 struct TuiState {
     active_tab: Tab,
     scroll: usize,
+    selected_opp: usize,
+    paused: bool,
     profile: Option<UserProfile>,
     evidence: Vec<EvidenceRow>,
     opportunities: Vec<OpportunityRow>,
+    selected_detail: Option<OpportunityDetail>,
+    stage_counts: Vec<(String, i64)>,
     opportunity_count: i64,
     audit: Vec<AuditLogRow>,
     status_msg: String,
@@ -87,19 +105,30 @@ impl TuiState {
     async fn load(db: &Database) -> Result<Self> {
         let profile = ProfileRepo::load(db.pool()).await?;
         let evidence = EvidenceRepo::all(db.pool()).await?;
-        let opportunities = OpportunityRepo::recent(db.pool(), 10).await?;
+        let opportunities = OpportunityRepo::recent(db.pool(), 50).await?;
+        let stage_counts = OpportunityRepo::count_by_stage(db.pool()).await?;
         let opportunity_count = OpportunityRepo::count_total(db.pool()).await?;
         let audit = AuditRepo::recent(db.pool(), 50).await?;
+
+        let selected_detail = if let Some(first) = opportunities.first() {
+            Some(load_detail(db, &first.id).await)
+        } else {
+            None
+        };
 
         Ok(Self {
             active_tab: Tab::Dashboard,
             scroll: 0,
+            selected_opp: 0,
+            paused: false,
             profile,
             evidence,
             opportunities,
+            selected_detail,
+            stage_counts,
             opportunity_count,
             audit,
-            status_msg: "Ready • Press [r] to refresh, [Tab] to switch views, [q] to quit"
+            status_msg: "Ready • [Tab/1-5] tabs | [j/k] scroll/select | [p] pause | [r] refresh | [q] quit"
                 .to_string(),
         })
     }
@@ -108,8 +137,15 @@ impl TuiState {
         match Self::load(db).await {
             Ok(fresh) => {
                 let tab = self.active_tab;
+                let paused = self.paused;
+                let sel = self.selected_opp.min(fresh.opportunities.len().saturating_sub(1));
                 *self = fresh;
                 self.active_tab = tab;
+                self.paused = paused;
+                self.selected_opp = sel;
+                if let Some(opp) = self.opportunities.get(self.selected_opp) {
+                    self.selected_detail = Some(load_detail(db, &opp.id).await);
+                }
                 self.status_msg = "Refreshed from SQLite database".to_string();
             }
             Err(e) => {
@@ -117,6 +153,31 @@ impl TuiState {
             }
         }
     }
+
+    async fn move_opp_selection(&mut self, db: &Database, delta: isize) {
+        if self.opportunities.is_empty() {
+            return;
+        }
+        let max_idx = self.opportunities.len() - 1;
+        let next = (self.selected_opp as isize + delta).clamp(0, max_idx as isize) as usize;
+        if next != self.selected_opp {
+            self.selected_opp = next;
+            if let Some(opp) = self.opportunities.get(next) {
+                self.selected_detail = Some(load_detail(db, &opp.id).await);
+            }
+        }
+    }
+}
+
+async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
+    let dossier = DossierRepo::get_by_opportunity(db.pool(), opp_id)
+        .await
+        .ok()
+        .flatten();
+    let contacts = ContactRepo::for_opportunity(db.pool(), opp_id)
+        .await
+        .unwrap_or_default();
+    OpportunityDetail { dossier, contacts }
 }
 
 /// Launch the interactive ratatui TUI dashboard.
@@ -167,22 +228,47 @@ async fn event_loop(
                         state.scroll = 0;
                     }
                     KeyCode::Char('2') => {
-                        state.active_tab = Tab::ProfileEvidence;
+                        state.active_tab = Tab::Opportunities;
                         state.scroll = 0;
                     }
                     KeyCode::Char('3') => {
-                        state.active_tab = Tab::ConfigKeys;
+                        state.active_tab = Tab::ProfileEvidence;
                         state.scroll = 0;
                     }
                     KeyCode::Char('4') => {
+                        state.active_tab = Tab::ConfigKeys;
+                        state.scroll = 0;
+                    }
+                    KeyCode::Char('5') => {
                         state.active_tab = Tab::AuditLog;
                         state.scroll = 0;
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        state.scroll = state.scroll.saturating_add(1);
+                        if state.active_tab == Tab::Opportunities {
+                            state.move_opp_selection(db, 1).await;
+                        } else {
+                            state.scroll = state.scroll.saturating_add(1);
+                        }
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        state.scroll = state.scroll.saturating_sub(1);
+                        if state.active_tab == Tab::Opportunities {
+                            state.move_opp_selection(db, -1).await;
+                        } else {
+                            state.scroll = state.scroll.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Char('p') => {
+                        state.paused = !state.paused;
+                        let ev = if state.paused {
+                            "pipeline_paused"
+                        } else {
+                            "pipeline_resumed"
+                        };
+                        let _ = AuditRepo::log(db.pool(), ev, None, None).await;
+                        state.status_msg = format!(
+                            "Pipeline {} (logged to audit_log)",
+                            if state.paused { "PAUSED" } else { "RESUMED" }
+                        );
                     }
                     KeyCode::Char('r') => {
                         state.refresh(db).await;
@@ -225,6 +311,7 @@ fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState) {
 
     match state.active_tab {
         Tab::Dashboard => draw_dashboard(f, chunks[1], config, state),
+        Tab::Opportunities => draw_opportunities(f, chunks[1], state),
         Tab::ProfileEvidence => draw_profile_evidence(f, chunks[1], state),
         Tab::ConfigKeys => draw_config_keys(f, chunks[1], config),
         Tab::AuditLog => draw_audit_log(f, chunks[1], state),
@@ -253,6 +340,17 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
         .map(|p| p.name.as_str())
         .unwrap_or("(not ingested yet)");
 
+    let stages_summary = if state.stage_counts.is_empty() {
+        "none".to_string()
+    } else {
+        state
+            .stage_counts
+            .iter()
+            .map(|(s, c)| format!("{}:{}", s, c))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+
     let overview_lines = vec![
         Line::from(vec![
             Span::styled("Mode:            ", Style::default().fg(Color::Gray)),
@@ -266,31 +364,37 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
                     })
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::raw("  |  "),
+            Span::styled(
+                if state.paused { "PAUSED" } else { "ACTIVE" },
+                Style::default()
+                    .fg(if state.paused { Color::Red } else { Color::Green })
+                    .add_modifier(Modifier::BOLD),
+            ),
         ]),
         Line::from(format!("Profile:         {}", profile_name)),
         Line::from(format!("Evidence Bank:   {} entries", state.evidence.len())),
-        Line::from(format!("Opportunities:   {} total", state.opportunity_count)),
+        Line::from(format!("Opportunities:   {} total ({})", state.opportunity_count, stages_summary)),
         Line::from(format!("Audit Events:    {} recent", state.audit.len())),
         Line::from(""),
         Line::from(Span::styled(
-            "Safety Caps",
+            "Enabled Discovery Sources",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(format!("  Daily email cap:  {}", config.safety.daily_email_cap)),
         Line::from(format!(
-            "  Daily apply cap:  {}",
-            config.safety.daily_application_cap
+            "  YC Directory: {} | HN Who is Hiring: {}",
+            config.sources.yc_enabled, config.sources.hn_enabled
         )),
         Line::from(format!(
-            "  Min score:        {:.2}",
-            config.safety.min_score_threshold
+            "  ATS Boards:   GH({}) Lever({}) Ashby({}) Workable({})",
+            config.sources.greenhouse_boards.len(),
+            config.sources.lever_companies.len(),
+            config.sources.ashby_boards.len(),
+            config.sources.workable_accounts.len()
         )),
-        Line::from(format!(
-            "  Auto-submit:      {}",
-            config.safety.auto_submit
-        )),
+        Line::from(format!("  RSS Feeds:    {}", config.sources.rss_feeds.len())),
         Line::from(""),
         Line::from(Span::styled(
             "Build Roadmap Status",
@@ -299,7 +403,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  [x] Goal 1: Core, LLM + Faux, SQLite, Profile & Evidence"),
-        Line::from("  [ ] Goal 2: Sources (YC/HN/ATS), Scoring, Dossier, Telegram Digest"),
+        Line::from("  [x] Goal 2: YC/HN/ATS/RSS Sources, Scoring, Dossier, Telegram Digest"),
         Line::from("  [ ] Goal 3: Drafting, Approval Gate, Gmail Send, Follow-ups"),
         Line::from("  [ ] Goal 4: Browser Auto-Apply (Greenhouse, Lever, Ashby)"),
         Line::from("  [ ] Goal 5: Plugin API Freeze & MCP Support"),
@@ -313,6 +417,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
     let opp_rows: Vec<Row> = state
         .opportunities
         .iter()
+        .take(15)
         .map(|o| {
             Row::new(vec![
                 Cell::from(o.stage.clone()),
@@ -320,7 +425,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
                 Cell::from(o.title.clone()),
                 Cell::from(
                     o.score
-                        .map(|s| format!("{:.2}", s))
+                        .map(|s| format!("{:.0}%", s * 100.0))
                         .unwrap_or_else(|| "-".to_string()),
                 ),
             ])
@@ -330,7 +435,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
     let table = Table::new(
         opp_rows,
         [
-            Constraint::Length(14),
+            Constraint::Length(12),
             Constraint::Length(16),
             Constraint::Min(16),
             Constraint::Length(6),
@@ -349,6 +454,144 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
             .title(" Recent Opportunities "),
     );
     f.render_widget(table, cols[1]);
+}
+
+fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(area);
+
+    let opp_rows: Vec<Row> = state
+        .opportunities
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let style = if i == state.selected_opp {
+                Style::default().bg(Color::DarkGray).fg(Color::White)
+            } else {
+                Style::default()
+            };
+            Row::new(vec![
+                Cell::from(o.stage.clone()),
+                Cell::from(
+                    o.score
+                        .map(|s| format!("{:.0}%", s * 100.0))
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
+                Cell::from(o.source.clone()),
+                Cell::from(o.company.clone()),
+                Cell::from(o.title.clone()),
+            ])
+            .style(style)
+        })
+        .collect();
+
+    let table = Table::new(
+        opp_rows,
+        [
+            Constraint::Length(12),
+            Constraint::Length(7),
+            Constraint::Length(14),
+            Constraint::Length(18),
+            Constraint::Min(20),
+        ],
+    )
+    .header(
+        Row::new(vec!["Stage", "Score", "Source", "Company", "Title"]).style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+    )
+    .block(Block::default().borders(Borders::ALL).title(format!(
+        " Opportunities ({}, use j/k to inspect) ",
+        state.opportunities.len()
+    )));
+    f.render_widget(table, rows[0]);
+
+    let detail_lines = if let Some(opp) = state.opportunities.get(state.selected_opp) {
+        let mut lines = vec![
+            Line::from(Span::styled(
+                format!("{} — {}", opp.company, opp.title),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!(
+                "URL: {}",
+                opp.url.as_deref().unwrap_or("(none)")
+            )),
+            Line::from(format!(
+                "Location: {} | Stage: {} | Score: {}",
+                opp.location.as_deref().unwrap_or("unspecified"),
+                opp.stage,
+                opp.score
+                    .map(|s| format!("{:.2}", s))
+                    .unwrap_or_else(|| "-".to_string())
+            )),
+        ];
+
+        if let Some(ref reasons_raw) = opp.score_reasons {
+            if let Ok(reasons) = serde_json::from_str::<Vec<String>>(reasons_raw) {
+                if !reasons.is_empty() {
+                    lines.push(Line::from(format!("Fit Reasons: {}", reasons.join("; "))));
+                }
+            }
+        }
+
+        if let Some(ref det) = state.selected_detail {
+            if let Some(ref dossier) = det.dossier {
+                if let Some(ref sum) = dossier.company_summary {
+                    lines.push(Line::from(format!("Summary: {}", sum)));
+                }
+                if let Some(ref hook) = dossier.hook {
+                    lines.push(Line::from(Span::styled(
+                        format!("Outreach Hook: {}", hook),
+                        Style::default().fg(Color::Green),
+                    )));
+                }
+                if !dossier.tech_stack.is_empty() {
+                    lines.push(Line::from(format!(
+                        "Tech Stack: {}",
+                        dossier.tech_stack.join(", ")
+                    )));
+                }
+            }
+            if !det.contacts.is_empty() {
+                let c_str: Vec<String> = det
+                    .contacts
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{} ({})",
+                            c.name,
+                            c.email
+                                .as_deref()
+                                .or(c.twitter.as_deref())
+                                .or(c.role.as_deref())
+                                .unwrap_or("contact")
+                        )
+                    })
+                    .collect();
+                lines.push(Line::from(format!("Contacts: {}", c_str.join(", "))));
+            }
+        }
+        lines
+    } else {
+        vec![Line::from(
+            "No opportunities discovered yet. Run `get-hired run` (or `get-hired run --faux`).",
+        )]
+    };
+
+    let detail = Paragraph::new(detail_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Opportunity & Dossier Inspector "),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(detail, rows[1]);
 }
 
 fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
@@ -479,34 +722,33 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Telegram Channel",
+            "Telegram Channel & Schedule",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(format!("  Enabled:   {}", config.telegram.enabled)),
+        Line::from(format!("  Enabled:       {}", config.telegram.enabled)),
         Line::from(format!(
-            "  Bot Token: {}",
+            "  Bot Token:     {}",
             mask_secret(config.telegram.bot_token.as_deref())
         )),
         Line::from(format!(
-            "  Chat ID:   {}",
+            "  Chat ID:       {}",
             config
                 .telegram
                 .chat_id
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "(not set)".to_string())
         )),
-        Line::from(""),
-        Line::from(format!("Database:    {}", config.database_path)),
-        Line::from(format!("Config Path: {}", AppConfig::config_path().display())),
+        Line::from(format!("  Discover Cron: {}", config.schedule.discover_cron)),
+        Line::from(format!("  Digest Cron:   {}", config.schedule.digest_cron)),
     ];
 
     let widget = Paragraph::new(lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" BYO API Keys & Integrations "),
+                .title(" BYO API Keys, Telegram & Cron Schedule "),
         )
         .wrap(Wrap { trim: false });
     f.render_widget(widget, area);
@@ -531,7 +773,7 @@ fn draw_audit_log(f: &mut Frame, area: Rect, state: &TuiState) {
         rows,
         [
             Constraint::Length(20),
-            Constraint::Length(18),
+            Constraint::Length(22),
             Constraint::Length(16),
             Constraint::Min(24),
         ],
