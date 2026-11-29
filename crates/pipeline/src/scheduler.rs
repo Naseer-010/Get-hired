@@ -1,4 +1,5 @@
-//! Cron scheduler built on `tokio-cron-scheduler` for automated discovery and daily digests.
+//! Cron scheduler built on `tokio-cron-scheduler` for automated discovery,
+//! reply tracking / follow-ups, and daily Telegram digests.
 
 use std::sync::Arc;
 
@@ -12,8 +13,10 @@ use crate::engine::{Pipeline, RunOptions};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScheduleConfig {
-    /// Cron expression for discovery + scoring + research passes (e.g., every 6 hours)
+    /// Cron expression for discovery + scoring + research + drafting passes (e.g., every 6 hours)
     pub discover_cron: String,
+    /// Cron expression for reply checks and due follow-up preparation (e.g., hourly)
+    pub track_cron: String,
     /// Cron expression for daily Telegram digest delivery (e.g., 09:00 UTC)
     pub digest_cron: String,
     /// Maximum opportunities fetched per source on scheduled runs
@@ -26,6 +29,7 @@ impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
             discover_cron: "0 0 */6 * * *".to_string(),
+            track_cron: "0 0 * * * *".to_string(),
             digest_cron: "0 0 9 * * *".to_string(),
             max_per_source: 30,
             digest_limit: 10,
@@ -33,7 +37,7 @@ impl Default for ScheduleConfig {
     }
 }
 
-/// Start the cron scheduler for periodic discovery/research and daily digest delivery.
+/// Start the cron scheduler for periodic discovery/drafting, reply tracking, and daily digests.
 pub async fn start_scheduler(
     pipeline: Arc<Pipeline>,
     cfg: &ScheduleConfig,
@@ -45,11 +49,13 @@ pub async fn start_scheduler(
     let discover_job = Job::new_async(cfg.discover_cron.as_str(), move |_uuid, _lock| {
         let p = p_discover.clone();
         Box::pin(async move {
-            info!("Scheduled discovery/score/research tick triggered");
+            info!("Scheduled discovery/score/research/draft tick triggered");
             let opts = RunOptions {
                 run_discover: true,
                 run_score: true,
                 run_research: true,
+                run_draft: true,
+                run_track: false,
                 send_digest: false,
                 limit: max_per_source,
                 ..Default::default()
@@ -61,6 +67,27 @@ pub async fn start_scheduler(
     })?;
     sched.add(discover_job).await?;
 
+    let p_track = pipeline.clone();
+    let track_job = Job::new_async(cfg.track_cron.as_str(), move |_uuid, _lock| {
+        let p = p_track.clone();
+        Box::pin(async move {
+            info!("Scheduled reply-tracking & follow-up tick triggered");
+            let opts = RunOptions {
+                run_discover: false,
+                run_score: false,
+                run_research: false,
+                run_draft: false,
+                run_track: true,
+                send_digest: false,
+                ..Default::default()
+            };
+            if let Err(e) = p.run_once(&opts).await {
+                error!(error = %e, "Scheduled reply-tracking pass failed");
+            }
+        })
+    })?;
+    sched.add(track_job).await?;
+
     let p_digest = pipeline;
     let digest_limit = cfg.digest_limit;
     let digest_job = Job::new_async(cfg.digest_cron.as_str(), move |_uuid, _lock| {
@@ -71,6 +98,8 @@ pub async fn start_scheduler(
                 run_discover: false,
                 run_score: false,
                 run_research: false,
+                run_draft: false,
+                run_track: false,
                 send_digest: true,
                 digest_limit,
                 ..Default::default()
@@ -85,6 +114,7 @@ pub async fn start_scheduler(
     sched.start().await?;
     info!(
         discover = %cfg.discover_cron,
+        track = %cfg.track_cron,
         digest = %cfg.digest_cron,
         "Pipeline cron scheduler started"
     );
