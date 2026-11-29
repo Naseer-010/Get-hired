@@ -17,11 +17,11 @@ use tracing_subscriber::{fmt, EnvFilter};
 use get_hired_channels::{format_digest_messages, MockChannel, TelegramChannel};
 use get_hired_cli::config::{mask_secret, AppConfig};
 use get_hired_cli::{
-    profile, runtime, tui, Cli, Commands, ConfigAction, DraftsAction, GmailAction, LlmAction,
-    ProfileAction, SourcesAction, TelegramAction,
+    profile, runtime, tui, AnswersAction, ApplyAction, Cli, Commands, ConfigAction, DraftsAction,
+    GmailAction, LlmAction, ProfileAction, SourcesAction, TelegramAction,
 };
 use get_hired_core::traits::{Channel, Outbound, OutboundKind, Source, SourceContext};
-use get_hired_core::types::DraftStatus;
+use get_hired_core::types::{ApplicationStatus, DraftStatus};
 use get_hired_llm::build_provider;
 use get_hired_llm::config::LlmConfig;
 use get_hired_llm::faux::FauxProvider;
@@ -33,8 +33,8 @@ use get_hired_sources::{
     YcSource, DEFAULT_YC_HIRING_URL,
 };
 use get_hired_store::repos::{
-    AuditRepo, DraftRepo, EvidenceRepo, FollowupRepo, OpportunityRepo, ProfileRepo,
-    SentMessageRepo,
+    AnswerBankRepo, ApplicationRepo, AuditRepo, DraftRepo, EvidenceRepo, FollowupRepo,
+    OpportunityRepo, ProfileRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
@@ -72,6 +72,8 @@ async fn main() -> Result<()> {
             filter,
         } => cmd_run(stages, limit, faux, send_digest, filter, &config).await,
         Commands::Drafts { action } => cmd_drafts(action, &config).await,
+        Commands::Apply { action } => cmd_apply(action, &config).await,
+        Commands::Answers { action } => cmd_answers(action, &config).await,
         Commands::Gmail { action } => cmd_gmail(action, cfg_path, &mut config).await,
         Commands::Status => cmd_status(&config).await,
         Commands::Tui => cmd_tui(&config).await,
@@ -97,6 +99,7 @@ async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Resu
         let data = base.join("data");
         cfg.data_dir = data.to_string_lossy().to_string();
         cfg.database_path = data.join("get-hired.db").to_string_lossy().to_string();
+        cfg.apply.screenshots_dir = data.join("screenshots").to_string_lossy().to_string();
         cli_cfg
             .map(PathBuf::from)
             .unwrap_or_else(|| base.join("config.toml"))
@@ -104,6 +107,12 @@ async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Resu
 
     std::fs::create_dir_all(&cfg.data_dir)
         .with_context(|| format!("Failed to create data directory: {}", cfg.data_dir))?;
+    std::fs::create_dir_all(&cfg.apply.screenshots_dir).with_context(|| {
+        format!(
+            "Failed to create screenshots directory: {}",
+            cfg.apply.screenshots_dir
+        )
+    })?;
 
     if !config_path.exists() {
         cfg.save(Some(&config_path.to_string_lossy()))?;
@@ -463,6 +472,7 @@ async fn cmd_run(
                 run_score: lower.iter().any(|s| s == "score"),
                 run_research: lower.iter().any(|s| s == "research"),
                 run_draft: lower.iter().any(|s| s == "draft"),
+                run_apply: lower.iter().any(|s| s == "apply"),
                 run_track: lower.iter().any(|s| s == "track"),
                 send_digest: send_digest || lower.iter().any(|s| s == "digest"),
                 limit,
@@ -479,6 +489,7 @@ async fn cmd_run(
             run_score: true,
             run_research: true,
             run_draft: true,
+            run_apply: config.apply.enabled,
             run_track: true,
             send_digest,
             limit,
@@ -491,7 +502,7 @@ async fn cmd_run(
         },
     };
 
-    let mock_ch = if faux && (opts.send_digest || opts.run_draft) {
+    let mock_ch = if faux && (opts.send_digest || opts.run_draft || opts.run_apply) {
         Some(Arc::new(MockChannel::new()))
     } else {
         None
@@ -518,6 +529,10 @@ async fn cmd_run(
     println!("   Dossiers researched:     {}", report.researched);
     println!("   Drafts generated:        {}", report.drafts_generated);
     println!("   Auto-sent:               {}", report.auto_sent);
+    println!("   Applications filled:     {}", report.applications_filled);
+    println!("   Applications submitted:  {}", report.applications_submitted);
+    println!("   CAPTCHAs paused:         {}", report.captchas_paused);
+    println!("   Questions asked:         {}", report.questions_asked);
     println!("   Replies detected:        {}", report.replies_detected);
     println!("   Follow-ups prepared:     {}", report.followups_prepared);
     println!("   Digest items delivered:  {}", report.digest_items_sent);
@@ -628,6 +643,201 @@ async fn resolve_draft_id(db: &Database, id_or_prefix: &str) -> Result<String> {
     }
 }
 
+/// Automated ATS application management commands (list, show, approve, skip, complete).
+async fn cmd_apply(action: ApplyAction, config: &AppConfig) -> Result<()> {
+    let db = Database::new(&config.database_path).await?;
+
+    match action {
+        ApplyAction::List { status } => {
+            let rows = match status.as_deref() {
+                Some(s) => {
+                    let parsed = match s.to_lowercase().as_str() {
+                        "filling" => ApplicationStatus::Filling,
+                        "pending" | "pending_approval" => ApplicationStatus::PendingApproval,
+                        "approved" => ApplicationStatus::Approved,
+                        "submitted" => ApplicationStatus::Submitted,
+                        "failed" => ApplicationStatus::Failed,
+                        "skipped" => ApplicationStatus::Skipped,
+                        other => anyhow::bail!(
+                            "Unknown application status '{}'. Expected: filling, pending_approval, approved, submitted, failed, skipped",
+                            other
+                        ),
+                    };
+                    ApplicationRepo::by_status(db.pool(), parsed, 100)
+                        .await?
+                        .into_iter()
+                        .map(|a| {
+                            (
+                                a.id.to_string(),
+                                a.status.as_str().to_string(),
+                                a.platform.to_string(),
+                                a.opportunity_id.to_string(),
+                                a.screenshot_path,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                }
+                None => ApplicationRepo::recent(db.pool(), 100)
+                    .await?
+                    .into_iter()
+                    .map(|r| {
+                        (
+                            r.id,
+                            r.status,
+                            r.platform,
+                            r.opportunity_id,
+                            r.screenshot_path,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            };
+
+            if rows.is_empty() {
+                println!("No applications found.");
+            } else {
+                println!("\nATS Applications ({}):\n", rows.len());
+                for (id, st, plat, opp_id, shot) in rows {
+                    let opp_label = OpportunityRepo::get_by_id(db.pool(), &opp_id)
+                        .await
+                        .map(|o| format!("{} @ {}", o.title, o.company))
+                        .unwrap_or_else(|_| opp_id[..8.min(opp_id.len())].to_string());
+                    println!(
+                        "  {} | [{:16}] {:10} | {} | shot: {}",
+                        &id[..8.min(id.len())],
+                        st,
+                        plat,
+                        opp_label,
+                        shot.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+        }
+        ApplyAction::Show { id } => {
+            let full_id = resolve_application_id(&db, &id).await?;
+            let app = ApplicationRepo::get_by_id(db.pool(), &full_id).await?;
+            let opp_label = OpportunityRepo::get_by_id(db.pool(), &app.opportunity_id.to_string())
+                .await
+                .map(|o| format!("{} at {} ({})", o.title, o.company, o.url.as_deref().unwrap_or("-")))
+                .unwrap_or_else(|_| app.opportunity_id.to_string());
+
+            println!("\nApplication {}", app.id);
+            println!("  Opportunity:  {}", opp_label);
+            println!("  Platform:     {}", app.platform);
+            println!("  Status:       {}", app.status.as_str());
+            println!("  Screenshot:   {}", app.screenshot_path.as_deref().unwrap_or("-"));
+            println!(
+                "  Submitted at: {}",
+                app.submitted_at
+                    .map(|t| t.to_rfc3339())
+                    .unwrap_or_else(|| "-".to_string())
+            );
+            if let Some(form) = &app.form_data {
+                println!(
+                    "\n  Form Data:\n{}",
+                    serde_json::to_string_pretty(form).unwrap_or_else(|_| form.to_string())
+                );
+            }
+        }
+        ApplyAction::Approve { id, faux } => {
+            let full_id = resolve_application_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, faux, None).await?;
+            let msg = pipeline
+                .approve_application(&full_id, "cli:operator", "cli")
+                .await?;
+            println!("{}", msg);
+        }
+        ApplyAction::Skip { id } => {
+            let full_id = resolve_application_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            pipeline.skip_application(&full_id).await?;
+            println!("Skipped application {}", full_id);
+        }
+        ApplyAction::Complete { id } => {
+            let full_id = resolve_application_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            pipeline.mark_application_completed(&full_id).await?;
+            println!("Marked application {} as manually submitted", full_id);
+        }
+    }
+
+    db.close().await;
+    Ok(())
+}
+
+async fn resolve_application_id(db: &Database, id_or_prefix: &str) -> Result<String> {
+    let recent = ApplicationRepo::recent(db.pool(), 500).await?;
+    let matches: Vec<String> = recent
+        .into_iter()
+        .map(|r| r.id)
+        .filter(|id| id == id_or_prefix || id.starts_with(id_or_prefix))
+        .collect();
+    match matches.len() {
+        0 => anyhow::bail!("No application matching '{}'", id_or_prefix),
+        1 => Ok(matches.into_iter().next().unwrap()),
+        _ => anyhow::bail!(
+            "Ambiguous application prefix '{}'; provide more characters",
+            id_or_prefix
+        ),
+    }
+}
+
+/// Answer Bank commands for saving and testing reusable application question responses.
+async fn cmd_answers(action: AnswersAction, config: &AppConfig) -> Result<()> {
+    let db = Database::new(&config.database_path).await?;
+
+    match action {
+        AnswersAction::List => {
+            let rows = AnswerBankRepo::all(db.pool()).await?;
+            if rows.is_empty() {
+                println!("Answer bank is empty. Add entries with `get-hired answers add <pattern> <answer>`.");
+            } else {
+                println!("\nAnswer Bank ({} entries):\n", rows.len());
+                for row in rows {
+                    let badge = if row.is_sensitive { "SENSITIVE" } else { "standard " };
+                    println!(
+                        "  {} | [{}] pattern: {:?} => {:?}",
+                        &row.id[..10.min(row.id.len())],
+                        badge,
+                        row.question_pattern,
+                        row.answer
+                    );
+                }
+            }
+        }
+        AnswersAction::Add {
+            pattern,
+            answer,
+            sensitive,
+        } => {
+            let id = format!("ans-{}", uuid::Uuid::new_v4().simple());
+            AnswerBankRepo::upsert(db.pool(), &id, &pattern, &answer, sensitive).await?;
+            println!(
+                "Saved answer bank entry {} (sensitive={}): {:?} => {:?}",
+                id, sensitive, pattern, answer
+            );
+        }
+        AnswersAction::Match { question } => {
+            let matches = AnswerBankRepo::find_matching(db.pool(), &question).await?;
+            if matches.is_empty() {
+                println!("No saved answer bank entries match {:?}", question);
+            } else {
+                println!("\nMatching Answer Bank Entries ({}):", matches.len());
+                for m in matches {
+                    println!(
+                        "  * [{}] pattern={:?} => {:?}",
+                        if m.is_sensitive { "sensitive" } else { "standard" },
+                        m.question_pattern,
+                        m.answer
+                    );
+                }
+            }
+        }
+    }
+
+    db.close().await;
+    Ok(())
+}
+
 /// Gmail OAuth2 setup, loopback auth, and verification commands.
 async fn cmd_gmail(
     action: GmailAction,
@@ -715,6 +925,14 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
         .into_iter()
         .filter(|f| f.status == "scheduled")
         .count();
+    let recent_apps = ApplicationRepo::recent(db.pool(), 500).await?;
+    let pending_apps = recent_apps
+        .iter()
+        .filter(|a| a.status == "pending_approval")
+        .count();
+    let paused_apps = recent_apps.iter().filter(|a| a.status == "filling").count();
+    let submitted_apps = recent_apps.iter().filter(|a| a.status == "submitted").count();
+    let answer_bank_count = AnswerBankRepo::all(db.pool()).await?.len();
 
     println!("\nget-hired Status\n");
     println!("   Database:      {}", config.database_path);
@@ -746,6 +964,18 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
     println!(
         "   Outreach:      pending_drafts={} | sent={} | replies={} | followups_queued={}",
         pending_drafts, sent_count, reply_count, scheduled_fu
+    );
+    println!(
+        "   Applications:  total={} | pending={} | paused_or_filling={} | submitted={} | answer_bank={}",
+        recent_apps.len(),
+        pending_apps,
+        paused_apps,
+        submitted_apps,
+        answer_bank_count
+    );
+    println!(
+        "   Apply Driver:  enabled={} | headless={} | script={}",
+        config.apply.enabled, config.apply.headless, config.apply.sidecar_script
     );
     println!(
         "   Sources:       yc={} hn={} gh={} lever={} ashby={} workable={} rss={}",
@@ -1251,6 +1481,38 @@ async fn cmd_export(
             }
             out
         }
+        ("applications", "csv") => {
+            let rows = ApplicationRepo::recent(db.pool(), 1000).await?;
+            let mut out = String::from("id,opportunity_id,platform,status,screenshot_path,submitted_at,created_at\n");
+            for r in rows {
+                out.push_str(&format!(
+                    "{},{},{},{},{},{},{}\n",
+                    csv_escape(&r.id),
+                    csv_escape(&r.opportunity_id),
+                    csv_escape(&r.platform),
+                    csv_escape(&r.status),
+                    csv_escape(r.screenshot_path.as_deref().unwrap_or("")),
+                    csv_escape(r.submitted_at.as_deref().unwrap_or("")),
+                    csv_escape(&r.created_at),
+                ));
+            }
+            out
+        }
+        ("answers", "csv") => {
+            let rows = AnswerBankRepo::all(db.pool()).await?;
+            let mut out = String::from("id,question_pattern,answer,is_sensitive,created_at\n");
+            for r in rows {
+                out.push_str(&format!(
+                    "{},{},{},{},{}\n",
+                    csv_escape(&r.id),
+                    csv_escape(&r.question_pattern),
+                    csv_escape(&r.answer),
+                    r.is_sensitive,
+                    csv_escape(&r.created_at),
+                ));
+            }
+            out
+        }
         (target, "json") => {
             let val = match target {
                 "evidence" => serde_json::to_value(EvidenceRepo::all(db.pool()).await?)?,
@@ -1258,6 +1520,10 @@ async fn cmd_export(
                     serde_json::to_value(OpportunityRepo::recent(db.pool(), 1000).await?)?
                 }
                 "drafts" => serde_json::to_value(DraftRepo::recent(db.pool(), 1000).await?)?,
+                "applications" => {
+                    serde_json::to_value(ApplicationRepo::recent(db.pool(), 1000).await?)?
+                }
+                "answers" => serde_json::to_value(AnswerBankRepo::all(db.pool()).await?)?,
                 "audit" => serde_json::to_value(AuditRepo::recent(db.pool(), 1000).await?)?,
                 "profile" => serde_json::to_value(ProfileRepo::load(db.pool()).await?)?,
                 "all" => serde_json::json!({
@@ -1265,12 +1531,14 @@ async fn cmd_export(
                     "evidence": EvidenceRepo::all(db.pool()).await?,
                     "opportunities": OpportunityRepo::recent(db.pool(), 1000).await?,
                     "drafts": DraftRepo::recent(db.pool(), 1000).await?,
+                    "applications": ApplicationRepo::recent(db.pool(), 1000).await?,
+                    "answer_bank": AnswerBankRepo::all(db.pool()).await?,
                     "sent_messages": SentMessageRepo::recent(db.pool(), 1000).await?,
                     "followups": FollowupRepo::recent(db.pool(), 1000).await?,
                     "audit_log": AuditRepo::recent(db.pool(), 1000).await?,
                 }),
                 other => anyhow::bail!(
-                    "Unknown export target '{}'. Expected: opportunities, drafts, evidence, audit, profile, all",
+                    "Unknown export target '{}'. Expected: opportunities, drafts, applications, answers, evidence, audit, profile, all",
                     other
                 ),
             };
@@ -1278,7 +1546,7 @@ async fn cmd_export(
         }
         (other, fmt_name) => {
             anyhow::bail!(
-                "Unsupported export combination target='{}', format='{}'. Use json or csv (for evidence/opportunities/audit).",
+                "Unsupported export combination target='{}', format='{}'. Use json or csv (for evidence/opportunities/applications/answers/audit).",
                 other,
                 fmt_name
             );

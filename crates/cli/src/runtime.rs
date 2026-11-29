@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
+use get_hired_apply::{BrowserDriver, MockBrowserDriver, PlaywrightSidecar};
 use get_hired_channels::TelegramChannel;
 use get_hired_core::traits::{Channel, Source};
 use get_hired_llm::build_provider;
@@ -91,7 +92,20 @@ pub fn build_email_sender(config: &AppConfig, faux: bool) -> Result<Arc<dyn Emai
     }
 }
 
-/// Construct a full [`Pipeline`] wired with SQLite, LLMs, sources, outreach/Gmail, hooks, and Telegram channel.
+/// Build the single-instance browser automation driver (`MockBrowserDriver` when `faux`, else [`PlaywrightSidecar`]).
+pub fn build_browser_driver(config: &AppConfig, faux: bool) -> Arc<dyn BrowserDriver> {
+    if faux {
+        Arc::new(MockBrowserDriver::new())
+    } else {
+        Arc::new(PlaywrightSidecar::new(
+            &config.apply.sidecar_script,
+            config.apply.headless,
+            config.apply.chrome_path.clone(),
+        ))
+    }
+}
+
+/// Construct a full [`Pipeline`] wired with SQLite, LLMs, sources, outreach/Gmail, apply browser driver, hooks, and Telegram channel.
 pub async fn build_pipeline(
     config: &AppConfig,
     db: &Database,
@@ -116,7 +130,7 @@ pub async fn build_pipeline(
 
     let scorer = OpportunityScorer::new(scorer_llm);
     let drafter = MessageDrafter::new(drafting_llm.clone());
-    let followup_gen = FollowupGenerator::new(drafting_llm);
+    let followup_gen = FollowupGenerator::new(drafting_llm.clone());
     let email_sender = build_email_sender(config, faux)?;
 
     let tg = if faux {
@@ -139,27 +153,30 @@ pub async fn build_pipeline(
         .clone()
         .or_else(|| profile.map(|p| p.email));
 
-    let pipeline = Arc::new(
-        Pipeline::new(
-            db.clone(),
-            sources,
-            scorer,
-            researcher,
-            hooks,
-            channel,
-            config.dry_run,
-        )
-        .with_outreach(
-            drafter,
-            followup_gen,
-            email_sender,
-            sender_email,
-            safety,
-            config.auto_approve_sources.clone(),
-        ),
+    let mut pipeline = Pipeline::new(
+        db.clone(),
+        sources,
+        scorer,
+        researcher,
+        hooks,
+        channel,
+        config.dry_run,
+    )
+    .with_outreach(
+        drafter,
+        followup_gen,
+        email_sender,
+        sender_email,
+        safety,
+        config.auto_approve_sources.clone(),
     );
 
-    Ok((pipeline, tg))
+    if faux || config.apply.enabled {
+        let driver = build_browser_driver(config, faux);
+        pipeline = pipeline.with_apply(driver, drafting_llm, &config.apply.screenshots_dir);
+    }
+
+    Ok((Arc::new(pipeline), tg))
 }
 
 fn seeded_faux_for_pipeline() -> FauxProvider {

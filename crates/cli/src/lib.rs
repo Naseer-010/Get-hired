@@ -63,15 +63,15 @@ pub enum Commands {
         faux: bool,
     },
 
-    /// Run the pipeline once (discover -> score -> research -> draft -> track -> digest)
+    /// Run the pipeline once (discover -> score -> research -> draft -> apply -> track -> digest)
     Run {
-        /// Specific comma-separated stages: discover,score,research,draft,track,digest
+        /// Specific comma-separated stages: discover,score,research,draft,apply,track,digest
         #[arg(long, value_delimiter = ',')]
         stages: Option<Vec<String>>,
         /// Maximum opportunities to fetch/process per stage
         #[arg(long, default_value = "25")]
         limit: usize,
-        /// Use offline FauxSource, FauxProvider, and MockEmailSender
+        /// Use offline FauxSource, FauxProvider, MockEmailSender, and MockBrowserDriver
         #[arg(long)]
         faux: bool,
         /// Deliver Telegram digest at the end of the run
@@ -86,6 +86,18 @@ pub enum Commands {
     Drafts {
         #[command(subcommand)]
         action: DraftsAction,
+    },
+
+    /// Inspect, approve, skip, or complete automated ATS applications
+    Apply {
+        #[command(subcommand)]
+        action: ApplyAction,
+    },
+
+    /// Manage reusable application answers in the local answer bank
+    Answers {
+        #[command(subcommand)]
+        action: AnswersAction,
     },
 
     /// Configure and authorize Gmail OAuth2 for sending & reply tracking
@@ -240,6 +252,59 @@ pub enum DraftsAction {
     Skip {
         /// Draft ID (full UUID or unique prefix)
         id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ApplyAction {
+    /// List automated ATS applications (optionally filtered by status: pending_approval, filling, approved, submitted, failed, skipped)
+    List {
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show full details, filled fields, and screenshot path of an application
+    Show {
+        /// Application ID (full UUID or unique prefix)
+        id: String,
+    },
+    /// Approve and submit a filled application via ApprovalGate
+    Approve {
+        /// Application ID (full UUID or unique prefix)
+        id: String,
+        /// Use MockBrowserDriver instead of Playwright headless Chromium
+        #[arg(long)]
+        faux: bool,
+    },
+    /// Skip a pending application
+    Skip {
+        /// Application ID (full UUID or unique prefix)
+        id: String,
+    },
+    /// Mark a CAPTCHA-paused application as manually completed/submitted
+    Complete {
+        /// Application ID (full UUID or unique prefix)
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AnswersAction {
+    /// List saved entries in the local answer bank
+    List,
+    /// Save or update a question pattern -> answer entry
+    Add {
+        /// Question pattern or label (e.g. "work authorization", "salary")
+        pattern: String,
+        /// Reusable answer text
+        answer: String,
+        /// Mark as sensitive (always prompt if not previously saved)
+        #[arg(long)]
+        sensitive: bool,
+    },
+    /// Test matching a question string against the answer bank
+    Match {
+        /// Question label to test
+        question: String,
     },
 }
 

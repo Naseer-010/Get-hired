@@ -26,11 +26,12 @@ use get_hired_core::profile::UserProfile;
 use get_hired_core::types::{Contact, Dossier};
 use get_hired_pipeline::Pipeline;
 use get_hired_store::models::{
-    AuditLogRow, DraftRow, EvidenceRow, FollowupRow, OpportunityRow, SentMessageRow,
+    AnswerBankRow, ApplicationRow, AuditLogRow, DraftRow, EvidenceRow, FollowupRow, OpportunityRow,
+    SentMessageRow,
 };
 use get_hired_store::repos::{
-    AuditRepo, ContactRepo, DossierRepo, DraftRepo, EvidenceRepo, FollowupRepo, OpportunityRepo,
-    ProfileRepo, SentMessageRepo,
+    AnswerBankRepo, ApplicationRepo, AuditRepo, ContactRepo, DossierRepo, DraftRepo, EvidenceRepo,
+    FollowupRepo, OpportunityRepo, ProfileRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
@@ -42,6 +43,7 @@ enum Tab {
     Dashboard,
     Opportunities,
     DraftsTracking,
+    Applications,
     ProfileEvidence,
     ConfigKeys,
     AuditLog,
@@ -52,10 +54,11 @@ impl Tab {
         vec![
             "[1] Dashboard",
             "[2] Opportunities",
-            "[3] Drafts & Tracking",
-            "[4] Profile & Evidence",
-            "[5] Integrations",
-            "[6] Audit Log",
+            "[3] Drafts",
+            "[4] Applications",
+            "[5] Profile",
+            "[6] Integrations",
+            "[7] Audit Log",
         ]
     }
 
@@ -64,9 +67,10 @@ impl Tab {
             Self::Dashboard => 0,
             Self::Opportunities => 1,
             Self::DraftsTracking => 2,
-            Self::ProfileEvidence => 3,
-            Self::ConfigKeys => 4,
-            Self::AuditLog => 5,
+            Self::Applications => 3,
+            Self::ProfileEvidence => 4,
+            Self::ConfigKeys => 5,
+            Self::AuditLog => 6,
         }
     }
 
@@ -74,7 +78,8 @@ impl Tab {
         match self {
             Self::Dashboard => Self::Opportunities,
             Self::Opportunities => Self::DraftsTracking,
-            Self::DraftsTracking => Self::ProfileEvidence,
+            Self::DraftsTracking => Self::Applications,
+            Self::Applications => Self::ProfileEvidence,
             Self::ProfileEvidence => Self::ConfigKeys,
             Self::ConfigKeys => Self::AuditLog,
             Self::AuditLog => Self::Dashboard,
@@ -86,7 +91,8 @@ impl Tab {
             Self::Dashboard => Self::AuditLog,
             Self::Opportunities => Self::Dashboard,
             Self::DraftsTracking => Self::Opportunities,
-            Self::ProfileEvidence => Self::DraftsTracking,
+            Self::Applications => Self::DraftsTracking,
+            Self::ProfileEvidence => Self::Applications,
             Self::ConfigKeys => Self::ProfileEvidence,
             Self::AuditLog => Self::ConfigKeys,
         }
@@ -103,12 +109,15 @@ struct TuiState {
     scroll: usize,
     selected_opp: usize,
     selected_draft: usize,
+    selected_app: usize,
     paused: bool,
     profile: Option<UserProfile>,
     evidence: Vec<EvidenceRow>,
     opportunities: Vec<OpportunityRow>,
     selected_detail: Option<OpportunityDetail>,
     drafts: Vec<DraftRow>,
+    applications: Vec<ApplicationRow>,
+    answer_bank: Vec<AnswerBankRow>,
     sent_messages: Vec<SentMessageRow>,
     followups: Vec<FollowupRow>,
     stage_counts: Vec<(String, i64)>,
@@ -123,6 +132,8 @@ impl TuiState {
         let evidence = EvidenceRepo::all(db.pool()).await?;
         let opportunities = OpportunityRepo::recent(db.pool(), 50).await?;
         let drafts = DraftRepo::recent(db.pool(), 50).await?;
+        let applications = ApplicationRepo::recent(db.pool(), 50).await?;
+        let answer_bank = AnswerBankRepo::all(db.pool()).await?;
         let sent_messages = SentMessageRepo::recent(db.pool(), 30).await?;
         let followups = FollowupRepo::recent(db.pool(), 30).await?;
         let stage_counts = OpportunityRepo::count_by_stage(db.pool()).await?;
@@ -140,18 +151,21 @@ impl TuiState {
             scroll: 0,
             selected_opp: 0,
             selected_draft: 0,
+            selected_app: 0,
             paused: false,
             profile,
             evidence,
             opportunities,
             selected_detail,
             drafts,
+            applications,
+            answer_bank,
             sent_messages,
             followups,
             stage_counts,
             opportunity_count,
             audit,
-            status_msg: "Ready • [Tab/1-6] tabs | [j/k] scroll | [a] approve draft | [x] skip draft | [p] pause | [r] refresh | [q] quit"
+            status_msg: "Ready • [Tab/1-7] tabs | [j/k] scroll | [a] approve | [c] manual complete | [x] skip | [p] pause | [r] refresh | [q] quit"
                 .to_string(),
         })
     }
@@ -165,11 +179,15 @@ impl TuiState {
                     .selected_opp
                     .min(fresh.opportunities.len().saturating_sub(1));
                 let sel_draft = self.selected_draft.min(fresh.drafts.len().saturating_sub(1));
+                let sel_app = self
+                    .selected_app
+                    .min(fresh.applications.len().saturating_sub(1));
                 *self = fresh;
                 self.active_tab = tab;
                 self.paused = paused;
                 self.selected_opp = sel_opp;
                 self.selected_draft = sel_draft;
+                self.selected_app = sel_app;
                 if let Some(opp) = self.opportunities.get(self.selected_opp) {
                     self.selected_detail = Some(load_detail(db, &opp.id).await);
                 }
@@ -201,6 +219,14 @@ impl TuiState {
         }
         let max_idx = self.drafts.len() - 1;
         self.selected_draft = (self.selected_draft as isize + delta).clamp(0, max_idx as isize) as usize;
+    }
+
+    fn move_app_selection(&mut self, delta: isize) {
+        if self.applications.is_empty() {
+            return;
+        }
+        let max_idx = self.applications.len() - 1;
+        self.selected_app = (self.selected_app as isize + delta).clamp(0, max_idx as isize) as usize;
     }
 }
 
@@ -273,25 +299,31 @@ async fn event_loop(
                         state.scroll = 0;
                     }
                     KeyCode::Char('4') => {
-                        state.active_tab = Tab::ProfileEvidence;
+                        state.active_tab = Tab::Applications;
                         state.scroll = 0;
                     }
                     KeyCode::Char('5') => {
-                        state.active_tab = Tab::ConfigKeys;
+                        state.active_tab = Tab::ProfileEvidence;
                         state.scroll = 0;
                     }
                     KeyCode::Char('6') => {
+                        state.active_tab = Tab::ConfigKeys;
+                        state.scroll = 0;
+                    }
+                    KeyCode::Char('7') => {
                         state.active_tab = Tab::AuditLog;
                         state.scroll = 0;
                     }
                     KeyCode::Down | KeyCode::Char('j') => match state.active_tab {
                         Tab::Opportunities => state.move_opp_selection(db, 1).await,
                         Tab::DraftsTracking => state.move_draft_selection(1),
+                        Tab::Applications => state.move_app_selection(1),
                         _ => state.scroll = state.scroll.saturating_add(1),
                     },
                     KeyCode::Up | KeyCode::Char('k') => match state.active_tab {
                         Tab::Opportunities => state.move_opp_selection(db, -1).await,
                         Tab::DraftsTracking => state.move_draft_selection(-1),
+                        Tab::Applications => state.move_app_selection(-1),
                         _ => state.scroll = state.scroll.saturating_sub(1),
                     },
                     KeyCode::Char('a') if state.active_tab == Tab::DraftsTracking => {
@@ -316,6 +348,49 @@ async fn event_loop(
                                 }
                                 Err(e) => {
                                     state.status_msg = format!("Skip failed: {}", e);
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('a') if state.active_tab == Tab::Applications => {
+                        if let Some(app) = state.applications.get(state.selected_app).cloned() {
+                            match pipeline
+                                .approve_application(&app.id, "tui:operator", "tui")
+                                .await
+                            {
+                                Ok(msg) => {
+                                    state.refresh(db).await;
+                                    state.status_msg = msg;
+                                }
+                                Err(e) => {
+                                    state.status_msg = format!("Approve app failed: {}", e);
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('x') if state.active_tab == Tab::Applications => {
+                        if let Some(app) = state.applications.get(state.selected_app).cloned() {
+                            match pipeline.skip_application(&app.id).await {
+                                Ok(()) => {
+                                    state.refresh(db).await;
+                                    state.status_msg = format!("Skipped application {}", app.id);
+                                }
+                                Err(e) => {
+                                    state.status_msg = format!("Skip app failed: {}", e);
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('c') if state.active_tab == Tab::Applications => {
+                        if let Some(app) = state.applications.get(state.selected_app).cloned() {
+                            match pipeline.mark_application_completed(&app.id).await {
+                                Ok(()) => {
+                                    state.refresh(db).await;
+                                    state.status_msg =
+                                        format!("Marked application {} completed", app.id);
+                                }
+                                Err(e) => {
+                                    state.status_msg = format!("Complete app failed: {}", e);
                                 }
                             }
                         }
@@ -377,6 +452,7 @@ fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState) {
         Tab::Dashboard => draw_dashboard(f, chunks[1], config, state),
         Tab::Opportunities => draw_opportunities(f, chunks[1], state),
         Tab::DraftsTracking => draw_drafts_tracking(f, chunks[1], state),
+        Tab::Applications => draw_applications(f, chunks[1], state),
         Tab::ProfileEvidence => draw_profile_evidence(f, chunks[1], state),
         Tab::ConfigKeys => draw_config_keys(f, chunks[1], config),
         Tab::AuditLog => draw_audit_log(f, chunks[1], state),
@@ -426,6 +502,16 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
         .iter()
         .filter(|m| m.reply_detected)
         .count();
+    let pending_apps = state
+        .applications
+        .iter()
+        .filter(|a| a.status == "pending_approval")
+        .count();
+    let submitted_apps = state
+        .applications
+        .iter()
+        .filter(|a| a.status == "submitted")
+        .count();
 
     let overview_lines = vec![
         Line::from(vec![
@@ -461,6 +547,13 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
             state.sent_messages.len(),
             replies
         )),
+        Line::from(format!(
+            "Applications:    {} total ({} pending, {} submitted) | {} answers",
+            state.applications.len(),
+            pending_apps,
+            submitted_apps,
+            state.answer_bank.len()
+        )),
         Line::from(""),
         Line::from(Span::styled(
             "Enabled Discovery Sources",
@@ -490,7 +583,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
         Line::from("  [x] Goal 1: Core, LLM + Faux, SQLite, Profile & Evidence"),
         Line::from("  [x] Goal 2: YC/HN/ATS/RSS Sources, Scoring, Dossier, Telegram Digest"),
         Line::from("  [x] Goal 3: Drafting, Approval Gate, Gmail Send, Follow-ups & Replies"),
-        Line::from("  [ ] Goal 4: Browser Auto-Apply (Greenhouse, Lever, Ashby)"),
+        Line::from("  [x] Goal 4: Browser Auto-Apply (Greenhouse, Lever, Ashby)"),
         Line::from("  [ ] Goal 5: Plugin API Freeze & MCP Support"),
     ];
 
@@ -801,6 +894,131 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
     f.render_widget(tracker, bottom[1]);
 }
 
+fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+
+    let app_rows: Vec<Row> = state
+        .applications
+        .iter()
+        .enumerate()
+        .map(|(i, app)| {
+            let style = if i == state.selected_app {
+                Style::default().bg(Color::DarkGray).fg(Color::White)
+            } else {
+                Style::default()
+            };
+            let opp_label = state
+                .opportunities
+                .iter()
+                .find(|o| o.id == app.opportunity_id)
+                .map(|o| format!("{} @ {}", o.title, o.company))
+                .unwrap_or_else(|| app.opportunity_id[..8.min(app.opportunity_id.len())].to_string());
+            Row::new(vec![
+                Cell::from(app.status.clone()),
+                Cell::from(app.platform.clone()),
+                Cell::from(opp_label),
+                Cell::from(app.screenshot_path.clone().unwrap_or_else(|| "-".to_string())),
+            ])
+            .style(style)
+        })
+        .collect();
+
+    let app_table = Table::new(
+        app_rows,
+        [
+            Constraint::Length(17),
+            Constraint::Length(12),
+            Constraint::Length(28),
+            Constraint::Min(20),
+        ],
+    )
+    .header(
+        Row::new(vec!["Status", "Platform", "Role & Company", "Screenshot"]).style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+    )
+    .block(Block::default().borders(Borders::ALL).title(format!(
+        " ATS Applications ({}, [a]=Approve & Submit, [c]=Complete, [x]=Skip) ",
+        state.applications.len()
+    )));
+    f.render_widget(app_table, rows[0]);
+
+    let bottom = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(rows[1]);
+
+    let detail_lines = if let Some(app) = state.applications.get(state.selected_app) {
+        let mut lines = vec![
+            Line::from(Span::styled(
+                format!("App {} [{} | {}]", app.id, app.platform, app.status),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!(
+                "Screenshot: {}",
+                app.screenshot_path.as_deref().unwrap_or("(none yet)")
+            )),
+            Line::from(format!(
+                "Submitted:  {}",
+                app.submitted_at.as_deref().unwrap_or("-")
+            )),
+            Line::from(""),
+        ];
+        if let Some(ref fd) = app.form_data {
+            lines.push(Line::from(format!("Form Data: {}", fd)));
+        }
+        lines
+    } else {
+        vec![Line::from(
+            "No ATS applications yet. Run `get-hired run --stages discover,score,research,apply`.",
+        )]
+    };
+
+    let detail = Paragraph::new(detail_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Filled Form & Screenshot "),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(detail, bottom[0]);
+
+    let mut bank_lines = vec![Line::from(Span::styled(
+        format!("Saved Answer Bank ({} entries)", state.answer_bank.len()),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if state.answer_bank.is_empty() {
+        bank_lines.push(Line::from(
+            "Empty. Add entries via `get-hired answers add` or Telegram.",
+        ));
+    } else {
+        for entry in state.answer_bank.iter().take(12) {
+            let tag = if entry.is_sensitive { "[SENS]" } else { "[STD] " };
+            bank_lines.push(Line::from(format!(
+                "{} {} => {}",
+                tag, entry.question_pattern, entry.answer
+            )));
+        }
+    }
+    let bank = Paragraph::new(bank_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Answer Bank (Sensitive & Custom Qs) "),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(bank, bottom[1]);
+}
+
 fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -958,13 +1176,34 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
             config.safety.max_followups,
             config.safety.followup_interval_days
         )),
+        Line::from(format!(
+            "  Daily Apply Cap: {}",
+            config.safety.daily_application_cap
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Browser Auto-Apply (Single Chromium Sidecar)",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(format!(
+            "  Enabled:         {} | Headless: {}",
+            config.apply.enabled, config.apply.headless
+        )),
+        Line::from(format!("  Sidecar Script:  {}", config.apply.sidecar_script)),
+        Line::from(format!(
+            "  Chrome Binary:   {}",
+            config.apply.chrome_path.as_deref().unwrap_or("(auto)")
+        )),
+        Line::from(format!("  Screenshots Dir: {}", config.apply.screenshots_dir)),
     ];
 
     let widget = Paragraph::new(lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" BYO API Keys, Telegram, Gmail & Schedule "),
+                .title(" BYO API Keys, Telegram, Gmail, Apply & Schedule "),
         )
         .wrap(Wrap { trim: false });
     f.render_widget(widget, area);

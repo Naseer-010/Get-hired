@@ -44,10 +44,44 @@ pub struct AppConfig {
     pub safety: SafetyLimits,
     /// Scoring rubric
     pub scoring: ScoringRubric,
+    /// Browser application auto-fill configuration
+    pub apply: ApplyConfig,
     /// Profile file path (JSON/TOML/MD)
     pub profile_path: Option<String>,
     /// Data directory for storing artifacts
     pub data_dir: String,
+}
+
+/// Configuration for automated ATS application form-filling (Greenhouse, Lever, Ashby).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApplyConfig {
+    /// Whether the apply stage is enabled
+    pub enabled: bool,
+    /// Run Playwright headless Chromium (true) or headed (false)
+    pub headless: bool,
+    /// Path to the single-instance Node.js Playwright sidecar script
+    pub sidecar_script: String,
+    /// Optional explicit path to Chrome/Chromium executable
+    pub chrome_path: Option<String>,
+    /// Directory where pre-submit and CAPTCHA screenshots are stored
+    pub screenshots_dir: String,
+}
+
+impl Default for ApplyConfig {
+    fn default() -> Self {
+        let detected_chrome = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+            .iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .map(|p| (*p).to_string());
+        Self {
+            enabled: true,
+            headless: true,
+            sidecar_script: "sidecar/playwright/index.mjs".to_string(),
+            chrome_path: detected_chrome,
+            screenshots_dir: default_data_path("screenshots"),
+        }
+    }
 }
 
 /// Telegram bot configuration.
@@ -136,6 +170,7 @@ impl Default for AppConfig {
             schedule: ScheduleConfig::default(),
             safety: SafetyLimits::default(),
             scoring: ScoringRubric::default(),
+            apply: ApplyConfig::default(),
             profile_path: None,
             data_dir: default_data_dir(),
         }
@@ -274,6 +309,8 @@ mod tests {
         cfg.telegram.bot_token = Some("123456:ABC-DEF".to_string());
         cfg.gmail.sender_email = Some("ada@example.com".to_string());
         cfg.sources.greenhouse_boards = vec!["stripe".to_string()];
+        cfg.apply.headless = false;
+        cfg.apply.sidecar_script = "sidecar/playwright/index.mjs".to_string();
         cfg.save(Some(cfg_str)).unwrap();
 
         let loaded = AppConfig::load(Some(cfg_str)).unwrap();
@@ -285,6 +322,8 @@ mod tests {
         assert!(loaded.telegram.enabled);
         assert_eq!(loaded.gmail.sender_email.as_deref(), Some("ada@example.com"));
         assert_eq!(loaded.sources.greenhouse_boards, vec!["stripe".to_string()]);
+        assert!(!loaded.apply.headless);
+        assert_eq!(loaded.apply.sidecar_script, "sidecar/playwright/index.mjs");
         assert_eq!(mask_secret(loaded.scoring_llm.api_key.as_deref()), "sk-o...1234");
 
         let _ = std::fs::remove_dir_all(dir);
