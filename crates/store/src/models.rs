@@ -116,3 +116,31 @@ pub struct DossierRow {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct FollowupRow {
+    pub id: String,
+    pub draft_id: String,
+    pub contact_id: String,
+    pub followup_number: i32,
+    pub scheduled_at: String,
+    pub sent_at: Option<String>,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct SentMessageRow {
+    pub id: String,
+    pub draft_id: String,
+    pub opportunity_id: String,
+    pub contact_id: String,
+    pub recipient_email: String,
+    pub gmail_message_id: Option<String>,
+    pub gmail_thread_id: Option<String>,
+    pub reply_detected: bool,
+    pub reply_snippet: Option<String>,
+    pub reply_detected_at: Option<String>,
+    pub sent_at: String,
+}
+
+

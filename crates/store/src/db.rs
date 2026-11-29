@@ -65,9 +65,11 @@ impl Database {
 
     /// Run database migrations.
     async fn run_migrations(&self) -> Result<(), StoreError> {
-        let migration_sql = include_str!("../migrations/001_initial.sql");
+        let m1 = include_str!("../migrations/001_initial.sql");
+        let m2 = include_str!("../migrations/002_outreach_tracking.sql");
 
-        sqlx::raw_sql(migration_sql).execute(&self.pool).await?;
+        sqlx::raw_sql(m1).execute(&self.pool).await?;
+        sqlx::raw_sql(m2).execute(&self.pool).await?;
 
         info!("Database migrations complete");
         Ok(())
@@ -126,6 +128,7 @@ mod tests {
             "opportunities",
             "opportunity_contacts",
             "pipeline_state",
+            "sent_messages",
             "user_profile",
         ];
 
