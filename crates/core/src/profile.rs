@@ -20,6 +20,8 @@ pub struct UserProfile {
     pub twitter: Option<String>,
     pub website: Option<String>,
     #[serde(default)]
+    pub resume_path: Option<String>,
+    #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub experiences: Vec<Experience>,
@@ -57,6 +59,7 @@ impl UserProfile {
             linkedin: None,
             twitter: None,
             website: None,
+            resume_path: None,
             skills: vec![],
             experiences: vec![],
             education: vec![],

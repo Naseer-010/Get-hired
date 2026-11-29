@@ -21,8 +21,9 @@ config.toml
 credentials*.json
 token*.json
 
-# Browser automation / screenshots (later goals)
+# Browser automation / screenshots / sidecar deps
 screenshots/
+sidecar/*/node_modules/
 
 # Editor & OS files
 .DS_Store

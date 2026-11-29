@@ -65,6 +65,7 @@ get-hired-llm = { path = "crates/llm" }
 get-hired-store = { path = "crates/store" }
 get-hired-sources = { path = "crates/sources" }
 get-hired-outreach = { path = "crates/outreach" }
+get-hired-apply = { path = "crates/apply" }
 get-hired-channels = { path = "crates/channels" }
 get-hired-pipeline = { path = "crates/pipeline" }
 

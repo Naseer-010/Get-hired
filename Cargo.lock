@@ -926,6 +926,18 @@ dependencies = [
 [[package]]
 name = "get-hired-apply"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "get-hired-core",
+ "get-hired-llm",
+ "get-hired-store",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
 
 [[package]]
 name = "get-hired-channels"
@@ -953,6 +965,7 @@ dependencies = [
  "crossterm",
  "figment",
  "futures",
+ "get-hired-apply",
  "get-hired-channels",
  "get-hired-core",
  "get-hired-llm",
@@ -1027,6 +1040,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "futures",
+ "get-hired-apply",
  "get-hired-channels",
  "get-hired-core",
  "get-hired-llm",
