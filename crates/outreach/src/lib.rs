@@ -1,13 +1,25 @@
-//! Scoring, company dossier research, and selection-coach hooks for `get-hired`.
+//! Drafting, evidence verification, Gmail OAuth2 sending, follow-ups,
+//! scoring, company dossier research, and selection-coach hooks.
 //!
-//! Notice the security boundary: research and scoring modules here hold ONLY
-//! read-only HTTP and LLM completion access — zero sending or submission capabilities.
+//! Security boundaries:
+//! - `scorer` and `dossier` hold NO email-sending tools.
+//! - `EmailSender::send_email` ONLY accepts an `Approved<EmailPayload>` token
+//!   minted by [`get_hired_core::ApprovalGate`].
 
 pub mod dossier;
+pub mod drafter;
+pub mod followup;
+pub mod gmail;
 pub mod hooks;
 pub mod scorer;
 
 pub use dossier::{DossierResearcher, DossierResult};
+pub use drafter::{DraftResult, MessageDrafter};
+pub use followup::FollowupGenerator;
+pub use gmail::{
+    EmailPayload, EmailSender, GmailClient, GmailOAuthConfig, MockEmailSender, SendReceipt,
+    ThreadReplyStatus,
+};
 pub use hooks::{HookRegistry, SelectionCoachHook};
 pub use scorer::{OpportunityScorer, ScoreOutput};
 
