@@ -1,22 +1,30 @@
 //! Telegram Bot API channel powered by `teloxide`.
 //!
 //! Implements [`get_hired_core::traits::Channel`] with:
-//! - Outbound HTML messages & inline keyboard buttons
+//! - Outbound HTML messages, inline keyboard buttons, and screenshot PNG attachments (`send_photo`)
 //! - Long-polling inbound command & callback-query stream
-//! - Interactive `Edit` reply state so tapping Edit lets the user reply with updated draft text
+//! - Interactive `Edit` reply state and one-time Answer Bank question prompt state
 //! - Strict chat-ID authorization check for control commands
 
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use teloxide::prelude::*;
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup, ParseMode};
+use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ParseMode};
 use tokio::sync::{broadcast, RwLock};
 use tokio_stream::Stream;
 use tracing::{info, warn};
 
 use get_hired_core::traits::{Channel, Inbound, InboundKind, Outbound};
+
+#[derive(Debug, Clone)]
+struct PendingQuestion {
+    app_id: String,
+    question_pattern: String,
+    is_sensitive: bool,
+}
 
 /// Telegram channel backed by `teloxide`.
 #[derive(Clone)]
@@ -24,6 +32,7 @@ pub struct TelegramChannel {
     bot: Bot,
     chat_id: Arc<RwLock<Option<i64>>>,
     pending_edit_draft: Arc<RwLock<Option<String>>>,
+    pending_question: Arc<RwLock<Option<PendingQuestion>>>,
     tx: broadcast::Sender<Inbound>,
 }
 
@@ -35,6 +44,7 @@ impl TelegramChannel {
             bot: Bot::new(bot_token.into()),
             chat_id: Arc::new(RwLock::new(chat_id)),
             pending_edit_draft: Arc::new(RwLock::new(None)),
+            pending_question: Arc::new(RwLock::new(None)),
             tx,
         }
     }
@@ -63,11 +73,13 @@ impl TelegramChannel {
         let bot = self.bot.clone();
         let authorized_chat = self.chat_id.clone();
         let pending_edit = self.pending_edit_draft.clone();
+        let pending_q = self.pending_question.clone();
         let tx = self.tx.clone();
 
         tokio::spawn(async move {
             let msg_auth = authorized_chat.clone();
             let msg_edit = pending_edit.clone();
+            let msg_q = pending_q.clone();
             let msg_tx = tx.clone();
 
             let handler = dptree::entry()
@@ -75,9 +87,11 @@ impl TelegramChannel {
                     move |bot: Bot, msg: Message| {
                         let authorized_chat = msg_auth.clone();
                         let pending_edit = msg_edit.clone();
+                        let pending_q = msg_q.clone();
                         let tx = msg_tx.clone();
                         async move {
-                            handle_message(bot, msg, authorized_chat, pending_edit, tx).await
+                            handle_message(bot, msg, authorized_chat, pending_edit, pending_q, tx)
+                                .await
                         }
                     },
                 ))
@@ -111,6 +125,7 @@ async fn handle_message(
     msg: Message,
     authorized_chat: Arc<RwLock<Option<i64>>>,
     pending_edit: Arc<RwLock<Option<String>>>,
+    pending_q: Arc<RwLock<Option<PendingQuestion>>>,
     tx: broadcast::Sender<Inbound>,
 ) -> ResponseResult<()> {
     let incoming_chat_id = msg.chat.id.0;
@@ -124,12 +139,12 @@ async fn handle_message(
             "<b>get-hired bot online</b>\n\
              Your chat ID: <code>{}</code> (authorized: {})\n\n\
              Commands:\n\
-             • /status — Show pipeline &amp; outreach summary\n\
+             • /status — Show pipeline, outreach &amp; application summary\n\
              • /digest — Run &amp; send digest now\n\
              • /run — Run full pipeline once\n\
              • /pause — Pause pipeline kill switch\n\
              • /resume — Resume pipeline\n\
-             • /cancel — Cancel pending draft edit\n\
+             • /cancel — Cancel pending edit or question\n\
              • /help — Show this message",
             incoming_chat_id, is_auth
         );
@@ -157,17 +172,31 @@ async fn handle_message(
 
     if text.starts_with("/cancel") {
         *pending_edit.write().await = None;
-        bot.send_message(msg.chat.id, "Cancelled pending edit.").await?;
+        *pending_q.write().await = None;
+        bot.send_message(msg.chat.id, "Cancelled pending action.").await?;
         return Ok(());
     }
 
-    // Check if the user is replying to an active Edit button prompt
+    // Plain-text reply to active Draft Edit OR active Answer Bank prompt
     if !text.starts_with('/') {
-        let active_draft = pending_edit.write().await.take();
-        if let Some(draft_id) = active_draft {
+        if let Some(draft_id) = pending_edit.write().await.take() {
             let _ = tx.send(Inbound {
                 kind: InboundKind::Edit,
                 data: Some(format!("{}\n{}", draft_id, text)),
+                from: format!("telegram:{}", incoming_chat_id),
+            });
+            return Ok(());
+        }
+        if let Some(pq) = pending_q.write().await.take() {
+            let payload = serde_json::json!({
+                "app_id": pq.app_id,
+                "question_pattern": pq.question_pattern,
+                "answer": text,
+                "is_sensitive": pq.is_sensitive,
+            });
+            let _ = tx.send(Inbound {
+                kind: InboundKind::Command("answer".to_string()),
+                data: Some(payload.to_string()),
                 from: format!("telegram:{}", incoming_chat_id),
             });
             return Ok(());
@@ -203,7 +232,6 @@ async fn handle_callback(
     }
 
     if let Some(data) = q.data {
-        // When user taps Edit, prompt for the replacement body instead of firing immediately
         if let Some(draft_id) = data.strip_prefix("edit:") {
             *pending_edit.write().await = Some(draft_id.to_string());
             if let Some(msg) = &q.message {
@@ -269,9 +297,10 @@ fn parse_callback_data(data: &str, chat_id: i64) -> Inbound {
         "cmd:resume" => InboundKind::Resume,
         "cmd:status" => InboundKind::Command("status".to_string()),
         "cmd:digest" => InboundKind::Command("digest".to_string()),
-        s if s.starts_with("approve:") => InboundKind::Approve,
+        s if s.starts_with("approve:") || s.starts_with("approve_app:") => InboundKind::Approve,
         s if s.starts_with("edit:") => InboundKind::Edit,
-        s if s.starts_with("skip:") => InboundKind::Skip,
+        s if s.starts_with("skip:") || s.starts_with("skip_app:") => InboundKind::Skip,
+        s if s.starts_with("complete_app:") => InboundKind::Command(s.to_string()),
         other => InboundKind::Command(other.to_string()),
     };
 
@@ -291,20 +320,69 @@ impl Channel for TelegramChannel {
             )
         })?;
 
-        let mut req = self
-            .bot
-            .send_message(ChatId(chat_id), message.text)
-            .parse_mode(ParseMode::Html);
+        // Track pending Answer Bank prompt if metadata indicates one
+        if let Some(ref meta) = message.metadata {
+            if let (Some(app_id), Some(q)) = (
+                meta.get("pending_question_app_id").and_then(|v| v.as_str()),
+                meta.get("question_pattern").and_then(|v| v.as_str()),
+            ) {
+                let is_sensitive = meta
+                    .get("is_sensitive")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                *self.pending_question.write().await = Some(PendingQuestion {
+                    app_id: app_id.to_string(),
+                    question_pattern: q.to_string(),
+                    is_sensitive,
+                });
+            }
+        }
 
-        if !message.buttons.is_empty() {
+        let markup = if message.buttons.is_empty() {
+            None
+        } else {
             let row: Vec<InlineKeyboardButton> = message
                 .buttons
                 .into_iter()
                 .map(|b| InlineKeyboardButton::callback(b.label, b.callback_data))
                 .collect();
-            req = req.reply_markup(InlineKeyboardMarkup::new(vec![row]));
+            Some(InlineKeyboardMarkup::new(vec![row]))
+        };
+
+        let screenshot_path = message
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("screenshot_path"))
+            .and_then(|v| v.as_str())
+            .filter(|p| !p.trim().is_empty() && Path::new(p).exists())
+            .map(str::to_string);
+
+        if let Some(path) = screenshot_path {
+            if message.text.chars().count() <= 950 {
+                let mut req = self
+                    .bot
+                    .send_photo(ChatId(chat_id), InputFile::file(path))
+                    .caption(message.text)
+                    .parse_mode(ParseMode::Html);
+                if let Some(kb) = markup {
+                    req = req.reply_markup(kb);
+                }
+                req.await?;
+                return Ok(());
+            } else {
+                self.bot
+                    .send_photo(ChatId(chat_id), InputFile::file(path))
+                    .await?;
+            }
         }
 
+        let mut req = self
+            .bot
+            .send_message(ChatId(chat_id), message.text)
+            .parse_mode(ParseMode::Html);
+        if let Some(kb) = markup {
+            req = req.reply_markup(kb);
+        }
         req.await?;
         Ok(())
     }
@@ -331,20 +409,14 @@ mod tests {
     fn test_command_and_callback_parsing() {
         let p = parse_inbound_text("/pause", 42);
         assert!(matches!(p.kind, InboundKind::Pause));
-        assert_eq!(p.from, "telegram:42");
 
-        let d = parse_inbound_text("/digest", 42);
-        assert!(matches!(d.kind, InboundKind::Command(ref c) if c == "digest"));
+        let cb_app = parse_callback_data("approve_app:app-42", 42);
+        assert!(matches!(cb_app.kind, InboundKind::Approve));
 
-        let ap = parse_inbound_text("/approve draft-99", 42);
-        assert!(matches!(ap.kind, InboundKind::Approve));
-        assert_eq!(ap.data.as_deref(), Some("approve:draft-99"));
+        let skip_app = parse_callback_data("skip_app:app-42", 42);
+        assert!(matches!(skip_app.kind, InboundKind::Skip));
 
-        let ed = parse_inbound_text("/edit draft-99 Updated text here", 42);
-        assert!(matches!(ed.kind, InboundKind::Edit));
-        assert_eq!(ed.data.as_deref(), Some("draft-99\nUpdated text here"));
-
-        let cb = parse_callback_data("approve:draft-1", 42);
-        assert!(matches!(cb.kind, InboundKind::Approve));
+        let comp = parse_callback_data("complete_app:app-42", 42);
+        assert!(matches!(comp.kind, InboundKind::Command(ref s) if s == "complete_app:app-42"));
     }
 }

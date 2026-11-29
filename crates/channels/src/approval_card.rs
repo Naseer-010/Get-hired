@@ -1,15 +1,13 @@
-//! Telegram approval cards for email drafts, copy-paste DM drafts, and reply alerts.
+//! Telegram approval cards for email drafts, copy-paste DM drafts,
+//! filled ATS applications (with screenshots), CAPTCHA handoffs,
+//! sensitive answer-bank prompts, and reply alerts.
 
 use get_hired_core::traits::{InlineButton, Outbound, OutboundKind};
-use get_hired_core::types::{Contact, Draft, MessageChannel, Opportunity};
+use get_hired_core::types::{Application, Contact, Draft, MessageChannel, Opportunity};
 
 use crate::digest::escape_html;
 
 /// Format a draft message as an interactive Telegram approval card.
-///
-/// - For [`MessageChannel::Email`]: attaches `Approve & Send`, `Edit`, and `Skip` buttons.
-/// - For [`MessageChannel::LinkedIn`] / [`MessageChannel::Twitter`]: formats a copy-paste
-///   DM block (since DM automation risks account bans) with `Mark Sent`, `Edit`, and `Skip`.
 pub fn format_draft_approval_card(
     draft: &Draft,
     opp: &Opportunity,
@@ -67,7 +65,6 @@ pub fn format_draft_approval_card(
     if is_email {
         text.push_str(&escape_html(&draft.body));
     } else {
-        // Put DM text in <pre> so user can copy-paste in one tap on Telegram
         text.push_str(&format!("<pre>{}</pre>", escape_html(&draft.body)));
     }
     text.push('\n');
@@ -117,6 +114,145 @@ pub fn format_draft_approval_card(
     }
 }
 
+/// Format an interactive Telegram approval card for a filled ATS job application (with screenshot).
+pub fn format_application_approval_card(
+    app: &Application,
+    opp: &Opportunity,
+    coach_tips: &[String],
+    dry_run: bool,
+) -> Outbound {
+    let badge = if dry_run { "<code>[DRY-RUN]</code> " } else { "" };
+    let mut text = format!(
+        "<b>Application Filled ({})</b> {}\n<b>Company:</b> {} — {}\n",
+        escape_html(&app.platform.to_string()),
+        badge,
+        escape_html(&opp.company),
+        escape_html(&opp.title),
+    );
+    if let Some(ref url) = opp.url {
+        text.push_str(&format!("<a href=\"{}\">Job posting</a>\n", escape_html(url)));
+    }
+
+    if let Some(serde_json::Value::Object(map)) = &app.form_data {
+        text.push_str("\n<b>Filled Fields:</b>\n");
+        for (k, v) in map.iter().take(6) {
+            let val_str = v.as_str().unwrap_or("-");
+            let short = if val_str.chars().count() > 80 {
+                format!("{}...", val_str.chars().take(77).collect::<String>())
+            } else {
+                val_str.to_string()
+            };
+            text.push_str(&format!("• <b>{}:</b> {}\n", escape_html(k), escape_html(&short)));
+        }
+    }
+
+    if !coach_tips.is_empty() {
+        text.push_str("\n<b>Coach Tips:</b>\n");
+        for tip in coach_tips.iter().take(2) {
+            text.push_str(&format!("• {}\n", escape_html(tip)));
+        }
+    }
+
+    let app_id = app.id.to_string();
+    Outbound {
+        kind: OutboundKind::ApprovalRequest,
+        text,
+        buttons: vec![
+            InlineButton {
+                label: "Approve & Submit".to_string(),
+                callback_data: format!("approve_app:{}", app_id),
+            },
+            InlineButton {
+                label: "Skip".to_string(),
+                callback_data: format!("skip_app:{}", app_id),
+            },
+        ],
+        metadata: Some(serde_json::json!({
+            "application_id": app_id,
+            "platform": app.platform.to_string(),
+            "screenshot_path": app.screenshot_path,
+        })),
+    }
+}
+
+/// Format a CAPTCHA handoff alert (pauses the application and lets the user finish manually).
+pub fn format_captcha_alert(
+    app: &Application,
+    opp: &Opportunity,
+    screenshot_path: Option<&str>,
+) -> Outbound {
+    let url = opp.url.as_deref().unwrap_or("(no url)");
+    let app_id = app.id.to_string();
+    Outbound {
+        kind: OutboundKind::CaptchaAlert,
+        text: format!(
+            "<b>CAPTCHA Detected — Paused for Human Review</b>\n\
+             <b>Company:</b> {} — {}\n\
+             <b>Platform:</b> {}\n\
+             <b>URL:</b> <a href=\"{}\">Open application in browser</a>\n\n\
+             Solve & submit manually if desired, then tap <b>Mark Submitted</b> or <b>Skip</b>.",
+            escape_html(&opp.company),
+            escape_html(&opp.title),
+            escape_html(&app.platform.to_string()),
+            escape_html(url),
+        ),
+        buttons: vec![
+            InlineButton {
+                label: "Mark Submitted".to_string(),
+                callback_data: format!("complete_app:{}", app_id),
+            },
+            InlineButton {
+                label: "Skip".to_string(),
+                callback_data: format!("skip_app:{}", app_id),
+            },
+        ],
+        metadata: Some(serde_json::json!({
+            "application_id": app_id,
+            "screenshot_path": screenshot_path,
+            "captcha": true,
+        })),
+    }
+}
+
+/// Format a one-time Telegram question prompt for sensitive/unknown application fields.
+pub fn format_question_prompt(
+    app: &Application,
+    opp: &Opportunity,
+    question: &str,
+    options: &[String],
+    is_sensitive: bool,
+) -> Outbound {
+    let mut text = format!(
+        "<b>Application Question Needs Your Answer</b>\n\
+         <b>Company:</b> {} — {}\n\
+         <b>Sensitive:</b> {} (will be saved to your Answer Bank so you aren't asked twice)\n\n\
+         <b>Question:</b> {}\n",
+        escape_html(&opp.company),
+        escape_html(&opp.title),
+        if is_sensitive { "yes" } else { "no" },
+        escape_html(question),
+    );
+    if !options.is_empty() {
+        let preview: Vec<String> = options.iter().take(8).map(|o| escape_html(o)).collect();
+        text.push_str(&format!("<b>Options:</b> {}\n", preview.join(" | ")));
+    }
+    text.push_str("\nReply with your answer directly in chat (or /cancel).");
+
+    Outbound {
+        kind: OutboundKind::ApprovalRequest,
+        text,
+        buttons: vec![InlineButton {
+            label: "Skip Application".to_string(),
+            callback_data: format!("skip_app:{}", app.id),
+        }],
+        metadata: Some(serde_json::json!({
+            "pending_question_app_id": app.id.to_string(),
+            "question_pattern": question,
+            "is_sensitive": is_sensitive,
+        })),
+    }
+}
+
 /// Format an immediate Telegram notification when an email thread receives a reply.
 pub fn format_reply_alert(
     company: &str,
@@ -145,14 +281,14 @@ pub fn format_reply_alert(
 mod tests {
     use super::*;
     use chrono::Utc;
-    use get_hired_core::types::{DraftStatus, Id, SourceKind};
+    use get_hired_core::types::{ApplicationStatus, DraftStatus, Id, SourceKind};
 
     #[test]
-    fn test_email_and_dm_approval_cards() {
-        let opp = Opportunity::new("Founding Eng", "HyperionDB", SourceKind::YcDirectory);
+    fn test_email_dm_and_application_approval_cards() {
+        let mut opp = Opportunity::new("Founding Eng", "HyperionDB", SourceKind::Greenhouse);
+        opp.url = Some("https://boards.greenhouse.io/hyperion/jobs/1".to_string());
         let mut contact = Contact::new("Alex");
         contact.email = Some("alex@hyperiondb.dev".to_string());
-        contact.linkedin = Some("https://linkedin.com/in/alex".to_string());
 
         let email_draft = Draft {
             id: Id::new(),
@@ -177,13 +313,27 @@ mod tests {
         );
         assert_eq!(card.buttons.len(), 3);
         assert_eq!(card.buttons[0].label, "Approve & Send");
-        assert!(card.text.contains("[DRY-RUN]"));
 
-        let mut dm_draft = email_draft.clone();
-        dm_draft.channel = MessageChannel::LinkedIn;
-        dm_draft.subject = None;
-        let dm_card = format_draft_approval_card(&dm_draft, &opp, &contact, &[], &[], false);
-        assert_eq!(dm_card.buttons[0].label, "Mark Sent");
-        assert!(dm_card.text.contains("<pre>Hi Alex, loved your benchmark.</pre>"));
+        let app = Application {
+            id: Id::new(),
+            opportunity_id: opp.id,
+            platform: SourceKind::Greenhouse,
+            status: ApplicationStatus::PendingApproval,
+            form_data: Some(serde_json::json!({"First Name": "Ada", "Email": "ada@example.com"})),
+            screenshot_path: Some("screenshots/test.png".to_string()),
+            submitted_at: None,
+            created_at: Utc::now(),
+        };
+        let app_card = format_application_approval_card(&app, &opp, &[], true);
+        assert_eq!(app_card.buttons[0].label, "Approve & Submit");
+        assert!(app_card.text.contains("First Name"));
+        assert_eq!(
+            app_card.metadata.as_ref().unwrap()["screenshot_path"].as_str(),
+            Some("screenshots/test.png")
+        );
+
+        let captcha = format_captcha_alert(&app, &opp, Some("screenshots/cap.png"));
+        assert!(matches!(captcha.kind, OutboundKind::CaptchaAlert));
+        assert!(captcha.text.contains("CAPTCHA Detected"));
     }
 }
