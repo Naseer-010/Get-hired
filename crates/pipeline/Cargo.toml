@@ -10,7 +10,9 @@ get-hired-store = { workspace = true }
 get-hired-outreach = { workspace = true }
 get-hired-apply = { workspace = true }
 get-hired-channels = { workspace = true }
+get-hired-plugin-api = { workspace = true }
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
@@ -22,3 +24,4 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 get-hired-sources = { workspace = true }
+rmcp = { workspace = true }

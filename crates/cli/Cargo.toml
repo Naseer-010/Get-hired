@@ -16,6 +16,7 @@ get-hired-outreach = { workspace = true }
 get-hired-channels = { workspace = true }
 get-hired-pipeline = { workspace = true }
 get-hired-apply = { workspace = true }
+get-hired-plugin-api = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }

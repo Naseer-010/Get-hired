@@ -18,16 +18,20 @@ use get_hired_channels::{format_digest_messages, MockChannel, TelegramChannel};
 use get_hired_cli::config::{mask_secret, AppConfig};
 use get_hired_cli::{
     profile, runtime, tui, AnswersAction, ApplyAction, Cli, Commands, ConfigAction, DraftsAction,
-    GmailAction, LlmAction, ProfileAction, SourcesAction, TelegramAction,
+    GmailAction, LlmAction, McpAction, ProfileAction, SourcesAction, TelegramAction,
 };
-use get_hired_core::traits::{Channel, Outbound, OutboundKind, Source, SourceContext};
+use get_hired_core::traits::{Channel, Outbound, OutboundKind, Source, SourceContext, Tool};
 use get_hired_core::types::{ApplicationStatus, DraftStatus};
 use get_hired_llm::build_provider;
 use get_hired_llm::config::LlmConfig;
 use get_hired_llm::faux::FauxProvider;
 use get_hired_llm::provider::{ChatMessage, CompletionRequest, EmbeddingRequest, LlmProvider};
 use get_hired_outreach::GmailClient;
-use get_hired_pipeline::{start_scheduler, RunOptions};
+use get_hired_pipeline::{start_scheduler, DatabaseMcpBackend, RunOptions};
+use get_hired_plugin_api::{
+    serve_stdio, McpClientManager, McpServerSpec, PluginRegistry, PLUGIN_API_VERSION,
+    PLUGIN_PROTOCOL_VERSION,
+};
 use get_hired_sources::{
     AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
     YcSource, DEFAULT_YC_HIRING_URL,
@@ -45,11 +49,29 @@ async fn main() -> Result<()> {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(&cli.log_level));
 
-    fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .compact()
-        .init();
+    // When running MCP stdio server (`get-hired mcp serve`), stdout is reserved
+    // exclusively for JSON-RPC frames — write logs to stderr!
+    let log_to_stderr = matches!(
+        cli.command,
+        Commands::Mcp {
+            action: McpAction::Serve
+        }
+    );
+
+    if log_to_stderr {
+        fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .compact()
+            .init();
+    } else {
+        fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .compact()
+            .init();
+    }
 
     let mut config = AppConfig::load(cli.config.as_deref())
         .context("Failed to load configuration")?;
@@ -79,6 +101,8 @@ async fn main() -> Result<()> {
         Commands::Tui => cmd_tui(&config).await,
         Commands::Llm { action } => cmd_llm(action, cfg_path, &mut config).await,
         Commands::Telegram { action } => cmd_telegram(action, cfg_path, &mut config).await,
+        Commands::Mcp { action } => cmd_mcp(action, cfg_path, &mut config).await,
+        Commands::Plugins => cmd_plugins(&config).await,
         Commands::Config { action } => cmd_config(action, cfg_path, &mut config),
         Commands::Export {
             what,
@@ -141,9 +165,10 @@ async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Resu
         "  4. Ingest profile:      get-hired profile ingest {}",
         profile_path.display()
     );
-    println!("  5. Run pipeline:        get-hired run --faux --stages discover,score,research,draft");
+    println!("  5. Run pipeline:        get-hired run --faux --stages discover,score,research,draft,apply");
     println!("  6. Open TUI dashboard:  get-hired tui");
     println!("  7. Start agent server:  get-hired serve --foreground");
+    println!("  8. Start MCP server:    get-hired mcp serve");
 
     Ok(())
 }
@@ -978,6 +1003,13 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
         config.apply.enabled, config.apply.headless, config.apply.sidecar_script
     );
     println!(
+        "   Plugin API:    v{} (protocol={}) | MCP enabled={} servers={}",
+        PLUGIN_API_VERSION,
+        PLUGIN_PROTOCOL_VERSION,
+        config.mcp.enabled,
+        config.mcp.servers.len()
+    );
+    println!(
         "   Sources:       yc={} hn={} gh={} lever={} ashby={} workable={} rss={}",
         config.sources.yc_enabled,
         config.sources.hn_enabled,
@@ -1342,6 +1374,153 @@ async fn cmd_telegram(
             Ok(())
         }
     }
+}
+
+/// Model Context Protocol (MCP) client configuration and stdio server commands.
+async fn cmd_mcp(
+    action: McpAction,
+    cli_cfg: Option<&str>,
+    config: &mut AppConfig,
+) -> Result<()> {
+    match action {
+        McpAction::List => {
+            println!("\nMCP Integrations (enabled={}):\n", config.mcp.enabled);
+            if config.mcp.servers.is_empty() {
+                println!(
+                    "  No external MCP servers configured.\n  Add one with: get-hired mcp add fetch npx --arg -y --arg @modelcontextprotocol/server-fetch"
+                );
+            } else {
+                for s in &config.mcp.servers {
+                    let tier = if s.read_only { "read-only" } else { "gated" };
+                    println!(
+                        "  * {} [enabled={}, {}] => {} {}",
+                        s.name,
+                        s.enabled,
+                        tier,
+                        s.command,
+                        s.args.join(" ")
+                    );
+                }
+            }
+            Ok(())
+        }
+        McpAction::Add {
+            name,
+            command,
+            args,
+            gated,
+        } => {
+            config.mcp.servers.retain(|s| s.name != name);
+            config.mcp.servers.push(McpServerSpec {
+                name: name.clone(),
+                command: command.clone(),
+                args: args.clone(),
+                read_only: !gated,
+                enabled: true,
+                ..Default::default()
+            });
+            config.mcp.enabled = true;
+            let saved = config.save(cli_cfg)?;
+            println!(
+                "Saved MCP server '{}' (read_only={}) to {}",
+                name,
+                !gated,
+                saved.display()
+            );
+            Ok(())
+        }
+        McpAction::Remove { name } => {
+            let before = config.mcp.servers.len();
+            config.mcp.servers.retain(|s| s.name != name);
+            if config.mcp.servers.len() == before {
+                anyhow::bail!("No MCP server named '{}'", name);
+            }
+            let saved = config.save(cli_cfg)?;
+            println!("Removed MCP server '{}' from {}", name, saved.display());
+            Ok(())
+        }
+        McpAction::Test { name } => {
+            let targets: Vec<&McpServerSpec> = config
+                .mcp
+                .servers
+                .iter()
+                .filter(|s| match name.as_deref() {
+                    Some(target) => s.name == target,
+                    None => s.enabled,
+                })
+                .collect();
+
+            if targets.is_empty() {
+                anyhow::bail!(
+                    "No matching enabled MCP server(s) configured. Add one with `get-hired mcp add`."
+                );
+            }
+
+            let mgr = McpClientManager::new();
+            let mut reg = PluginRegistry::new();
+            for spec in targets {
+                println!(
+                    "Connecting MCP server '{}' ({} {})...",
+                    spec.name,
+                    spec.command,
+                    spec.args.join(" ")
+                );
+                let tools = mgr.connect_server(spec, Some(&mut reg)).await?;
+                println!("  OK! Discovered {} tool(s):", tools.len());
+                for t in tools {
+                    println!("    - {} ({})", t.remote_name(), t.schema().description);
+                }
+            }
+            let stats = reg.stats();
+            println!(
+                "\nTotal registered MCP tools: {} (read-only={})",
+                stats.tools_total, stats.tools_read_only
+            );
+            Ok(())
+        }
+        McpAction::Serve => {
+            let db = Database::new(&config.database_path).await?;
+            let backend = Arc::new(DatabaseMcpBackend::new(db.clone(), config.dry_run));
+            serve_stdio(backend).await?;
+            db.close().await;
+            Ok(())
+        }
+    }
+}
+
+/// Show frozen Plugin API contract version and active/configured plugin manifests.
+async fn cmd_plugins(config: &AppConfig) -> Result<()> {
+    let sources = runtime::build_sources(config, false)?;
+    let (reg, _mgr) = runtime::build_plugin_registry(config, &sources, config.mcp.enabled).await;
+    let stats = reg.stats();
+
+    println!("\nget-hired Plugin API\n");
+    println!("  API Version:      {}", PLUGIN_API_VERSION);
+    println!("  Protocol Version: {}", PLUGIN_PROTOCOL_VERSION);
+    println!(
+        "  Totals:           {} sources | {} tools ({} read-only) | {} hooks | {} manifests\n",
+        stats.sources,
+        stats.tools_total,
+        stats.tools_read_only,
+        stats.hooks,
+        stats.manifests
+    );
+
+    println!("  Extension Traits (frozen in get-hired-plugin-api):");
+    println!("    - Source  (async discover -> Vec<Opportunity>)");
+    println!("    - Tool    (JSON Schema + async call -> Value; MCP-compatible)");
+    println!("    - Hook    (PipelineEvent -> Continue | Annotate | Modify | Veto)");
+    println!("    - Channel (async outbound send + Inbound event stream)");
+    println!();
+
+    for m in reg.manifests() {
+        let tier = if m.read_only { "read-only" } else { "gated" };
+        println!(
+            "  * [{:?}] {} ({}, {}) — {}",
+            m.kind, m.name, m.transport, tier, m.description
+        );
+    }
+    Ok(())
 }
 
 /// Config management commands.

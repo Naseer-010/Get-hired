@@ -13,6 +13,7 @@ use get_hired_core::types::{SafetyLimits, ScoringRubric};
 use get_hired_llm::config::{LlmConfig, LlmRole};
 use get_hired_outreach::GmailOAuthConfig;
 use get_hired_pipeline::ScheduleConfig;
+use get_hired_plugin_api::McpServerSpec;
 
 /// Top-level application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,10 +47,31 @@ pub struct AppConfig {
     pub scoring: ScoringRubric,
     /// Browser application auto-fill configuration
     pub apply: ApplyConfig,
+    /// External MCP tool server configuration (`rmcp` client bridges)
+    pub mcp: McpConfig,
     /// Profile file path (JSON/TOML/MD)
     pub profile_path: Option<String>,
     /// Data directory for storing artifacts
     pub data_dir: String,
+}
+
+/// Configuration for Model Context Protocol (MCP) tool integrations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfig {
+    /// Whether external MCP child-process servers are connected during pipeline runs
+    pub enabled: bool,
+    /// Configured external MCP stdio servers
+    pub servers: Vec<McpServerSpec>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            servers: Vec::new(),
+        }
+    }
 }
 
 /// Configuration for automated ATS application form-filling (Greenhouse, Lever, Ashby).
@@ -171,6 +193,7 @@ impl Default for AppConfig {
             safety: SafetyLimits::default(),
             scoring: ScoringRubric::default(),
             apply: ApplyConfig::default(),
+            mcp: McpConfig::default(),
             profile_path: None,
             data_dir: default_data_dir(),
         }
@@ -311,6 +334,12 @@ mod tests {
         cfg.sources.greenhouse_boards = vec!["stripe".to_string()];
         cfg.apply.headless = false;
         cfg.apply.sidecar_script = "sidecar/playwright/index.mjs".to_string();
+        cfg.mcp.servers.push(McpServerSpec {
+            name: "fetch".to_string(),
+            command: "npx".to_string(),
+            args: vec!["-y".to_string(), "@modelcontextprotocol/server-fetch".to_string()],
+            ..Default::default()
+        });
         cfg.save(Some(cfg_str)).unwrap();
 
         let loaded = AppConfig::load(Some(cfg_str)).unwrap();
@@ -324,6 +353,8 @@ mod tests {
         assert_eq!(loaded.sources.greenhouse_boards, vec!["stripe".to_string()]);
         assert!(!loaded.apply.headless);
         assert_eq!(loaded.apply.sidecar_script, "sidecar/playwright/index.mjs");
+        assert_eq!(loaded.mcp.servers.len(), 1);
+        assert_eq!(loaded.mcp.servers[0].name, "fetch");
         assert_eq!(mask_secret(loaded.scoring_llm.api_key.as_deref()), "sk-o...1234");
 
         let _ = std::fs::remove_dir_all(dir);

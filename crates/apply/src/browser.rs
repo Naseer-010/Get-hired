@@ -245,11 +245,24 @@ impl BrowserDriver for PlaywrightSidecar {
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        let mut guard = self.session.lock().await;
-        if let Some(mut proc) = guard.take() {
+        let _guard = self.lock.lock().await;
+        let mut sess_guard = self.session.lock().await;
+        if let Some(mut proc) = sess_guard.take() {
             let _ = proc.stdin.write_all(b"{\"op\":\"close\"}\n").await;
             let _ = proc.stdin.flush().await;
-            let _ = proc.child.wait().await;
+            let mut ack = String::new();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                proc.stdout.read_line(&mut ack),
+            )
+            .await;
+            drop(proc.stdin);
+            if tokio::time::timeout(std::time::Duration::from_secs(3), proc.child.wait())
+                .await
+                .is_err()
+            {
+                let _ = proc.child.kill().await;
+            }
             info!("Closed Playwright sidecar session");
         }
         Ok(())

@@ -124,15 +124,24 @@ pub enum Commands {
         action: TelegramAction,
     },
 
+    /// Manage Model Context Protocol (MCP) client servers and expose read-only stdio MCP server
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+
+    /// Show frozen Plugin API version and registered Source/Hook/Tool manifests
+    Plugins,
+
     /// Generate or view the config file
     Config {
         #[command(subcommand)]
         action: ConfigAction,
     },
 
-    /// Export data (opportunities, evidence, audit, profile, all)
+    /// Export data (opportunities, drafts, applications, answers, evidence, audit, profile, all)
     Export {
-        /// What to export: opportunities, evidence, audit, profile, all
+        /// What to export: opportunities, drafts, applications, answers, evidence, audit, profile, all
         #[arg(default_value = "all")]
         what: String,
         /// Output format: json, csv
@@ -152,6 +161,37 @@ pub enum Commands {
         #[arg(long)]
         kind: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum McpAction {
+    /// List configured external MCP tool servers
+    List,
+    /// Register an external MCP stdio server in config.toml
+    Add {
+        /// Unique server name (e.g. github, fetch, brave)
+        name: String,
+        /// Executable command (e.g. npx, uvx, python3)
+        command: String,
+        /// Arguments passed to the command (e.g. `--arg -y --arg @modelcontextprotocol/server-fetch`)
+        #[arg(long = "arg", allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// Allow non-read-only external tools (excluded from untrusted dossier research)
+        #[arg(long)]
+        gated: bool,
+    },
+    /// Remove a configured MCP server from config.toml
+    Remove {
+        /// Server name to remove
+        name: String,
+    },
+    /// Connect to configured MCP server(s) via rmcp and list discovered tool schemas
+    Test {
+        /// Optional server name (tests all enabled servers if omitted)
+        name: Option<String>,
+    },
+    /// Run get-hired's safe read-only MCP server over stdio (for Claude Desktop / Cursor / Antigravity)
+    Serve,
 }
 
 #[derive(Subcommand, Debug)]

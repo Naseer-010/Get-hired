@@ -8,15 +8,17 @@ use anyhow::Result;
 
 use get_hired_apply::{BrowserDriver, MockBrowserDriver, PlaywrightSidecar};
 use get_hired_channels::TelegramChannel;
+use get_hired_core::profile::UserProfile;
 use get_hired_core::traits::{Channel, Source};
 use get_hired_llm::build_provider;
 use get_hired_llm::faux::FauxProvider;
 use get_hired_llm::provider::LlmProvider;
 use get_hired_outreach::{
     DossierResearcher, EmailSender, FollowupGenerator, GmailClient, MessageDrafter,
-    MockEmailSender, OpportunityScorer,
+    MockEmailSender, OpportunityScorer, SelectionCoachHook,
 };
 use get_hired_pipeline::Pipeline;
+use get_hired_plugin_api::{McpClientManager, PluginKind, PluginManifest, PluginRegistry};
 use get_hired_sources::{
     AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
     YcSource, DEFAULT_YC_HIRING_URL,
@@ -105,7 +107,45 @@ pub fn build_browser_driver(config: &AppConfig, faux: bool) -> Arc<dyn BrowserDr
     }
 }
 
-/// Construct a full [`Pipeline`] wired with SQLite, LLMs, sources, outreach/Gmail, apply browser driver, hooks, and Telegram channel.
+/// Assemble [`PluginRegistry`] with compiled `Source`/`Hook`/`Channel` manifests plus external MCP tools.
+pub async fn build_plugin_registry(
+    config: &AppConfig,
+    sources: &[Arc<dyn Source>],
+    connect_mcp: bool,
+) -> (PluginRegistry, Option<McpClientManager>) {
+    let mut reg = PluginRegistry::new();
+    for s in sources {
+        reg.register_source(s.clone(), "Built-in opportunity discovery source");
+    }
+    reg.register_hook(
+        Arc::new(SelectionCoachHook::new(UserProfile::new(
+            "Candidate",
+            "candidate@example.com",
+        ))),
+        "selection_coach",
+        "Attaches EvidenceBank & skill-gap suggestions to scored opportunities and approval cards",
+    );
+    if config.telegram.enabled {
+        reg.add_manifest(PluginManifest::builtin(
+            "telegram",
+            PluginKind::Channel,
+            "Telegram Bot API channel (digests, interactive approval cards, screenshots, /pause)",
+            false,
+        ));
+    }
+
+    let mgr = if connect_mcp && config.mcp.enabled && !config.mcp.servers.is_empty() {
+        let client_mgr = McpClientManager::new();
+        client_mgr.connect_all(&config.mcp.servers, &mut reg).await;
+        Some(client_mgr)
+    } else {
+        None
+    };
+
+    (reg, mgr)
+}
+
+/// Construct a full [`Pipeline`] wired with SQLite, LLMs, sources, MCP tools, outreach/Gmail, apply browser driver, hooks, and Telegram channel.
 pub async fn build_pipeline(
     config: &AppConfig,
     db: &Database,
@@ -116,6 +156,9 @@ pub async fn build_pipeline(
     let profile = ProfileRepo::load(db.pool()).await?;
     let hooks = Pipeline::default_hooks(profile.clone());
 
+    let (registry, _mcp_mgr) = build_plugin_registry(config, &sources, !faux).await;
+    let ro_tools = registry.read_only_tools();
+
     let (scorer_llm, researcher, drafting_llm) = if faux {
         let f = Arc::new(seeded_faux_for_pipeline());
         let res = DossierResearcher::offline(f.clone())?;
@@ -124,7 +167,7 @@ pub async fn build_pipeline(
         let scoring_llm = build_provider(&config.scoring_llm)?;
         let research_llm = build_provider(&config.scoring_llm)?;
         let drafting_llm = build_provider(&config.drafting_llm)?;
-        let res = DossierResearcher::new(research_llm)?;
+        let res = DossierResearcher::new(research_llm)?.with_tools(ro_tools);
         (scoring_llm, res, drafting_llm)
     };
 

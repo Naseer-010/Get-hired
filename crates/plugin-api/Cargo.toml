@@ -2,5 +2,19 @@
 name = "get-hired-plugin-api"
 version.workspace = true
 edition.workspace = true
+description = "Frozen plugin extension API and Model Context Protocol (MCP) integration for get-hired"
+
+[features]
+default = ["mcp"]
+mcp = ["dep:rmcp", "dep:schemars", "dep:tokio", "dep:tracing"]
 
 [dependencies]
+get-hired-core = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }

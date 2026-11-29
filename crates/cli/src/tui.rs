@@ -584,7 +584,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
         Line::from("  [x] Goal 2: YC/HN/ATS/RSS Sources, Scoring, Dossier, Telegram Digest"),
         Line::from("  [x] Goal 3: Drafting, Approval Gate, Gmail Send, Follow-ups & Replies"),
         Line::from("  [x] Goal 4: Browser Auto-Apply (Greenhouse, Lever, Ashby)"),
-        Line::from("  [ ] Goal 5: Plugin API Freeze & MCP Support"),
+        Line::from("  [x] Goal 5: Plugin API Freeze & MCP Support"),
     ];
 
     let left = Paragraph::new(overview_lines)
@@ -1197,13 +1197,31 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
             config.apply.chrome_path.as_deref().unwrap_or("(auto)")
         )),
         Line::from(format!("  Screenshots Dir: {}", config.apply.screenshots_dir)),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Plugin API & MCP Support (rmcp)",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(format!(
+            "  Plugin API:      v{} (protocol {})",
+            get_hired_plugin_api::PLUGIN_API_VERSION,
+            get_hired_plugin_api::PLUGIN_PROTOCOL_VERSION
+        )),
+        Line::from(format!(
+            "  MCP Client:      enabled={} | {} configured server(s)",
+            config.mcp.enabled,
+            config.mcp.servers.len()
+        )),
+        Line::from("  MCP Stdio Host:  `get-hired mcp serve` (read-only workspace tools)"),
     ];
 
     let widget = Paragraph::new(lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" BYO API Keys, Telegram, Gmail, Apply & Schedule "),
+                .title(" BYO API Keys, Telegram, Gmail, Apply, MCP & Schedule "),
         )
         .wrap(Wrap { trim: false });
     f.render_widget(widget, area);

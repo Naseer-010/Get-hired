@@ -48,6 +48,7 @@ pub enum EventKind {
     OpportunityScored,
     OpportunityResearched,
     DraftGenerated,
+    ApplicationDrafted,
     DraftApproved,
     DraftSkipped,
     DraftEdited,
