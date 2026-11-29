@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use get_hired_core::types::{SafetyLimits, ScoringRubric};
 use get_hired_llm::config::{LlmConfig, LlmRole};
+use get_hired_outreach::GmailOAuthConfig;
 use get_hired_pipeline::ScheduleConfig;
 
 /// Top-level application configuration.
@@ -31,6 +32,10 @@ pub struct AppConfig {
     pub embedding_llm: LlmConfig,
     /// Telegram bot configuration
     pub telegram: TelegramConfig,
+    /// Gmail OAuth2 configuration
+    pub gmail: GmailOAuthConfig,
+    /// Sources opted into automatic approval without human click (when `!dry_run`)
+    pub auto_approve_sources: Vec<String>,
     /// Enabled discovery sources and ATS boards
     pub sources: SourcesConfig,
     /// Cron schedule configuration
@@ -122,6 +127,11 @@ impl Default for AppConfig {
                 role: LlmRole::Embedding,
             },
             telegram: TelegramConfig::default(),
+            gmail: GmailOAuthConfig {
+                redirect_port: 8765,
+                ..Default::default()
+            },
+            auto_approve_sources: vec![],
             sources: SourcesConfig::default(),
             schedule: ScheduleConfig::default(),
             safety: SafetyLimits::default(),
@@ -262,6 +272,7 @@ mod tests {
         cfg.scoring_llm.api_key = Some("sk-or-v1-secret1234".to_string());
         cfg.telegram.enabled = true;
         cfg.telegram.bot_token = Some("123456:ABC-DEF".to_string());
+        cfg.gmail.sender_email = Some("ada@example.com".to_string());
         cfg.sources.greenhouse_boards = vec!["stripe".to_string()];
         cfg.save(Some(cfg_str)).unwrap();
 
@@ -272,6 +283,7 @@ mod tests {
             Some("sk-or-v1-secret1234")
         );
         assert!(loaded.telegram.enabled);
+        assert_eq!(loaded.gmail.sender_email.as_deref(), Some("ada@example.com"));
         assert_eq!(loaded.sources.greenhouse_boards, vec!["stripe".to_string()]);
         assert_eq!(mask_secret(loaded.scoring_llm.api_key.as_deref()), "sk-o...1234");
 

@@ -1,4 +1,5 @@
-//! Runtime wiring: instantiates Sources, Scorer, DossierResearcher, Hooks,
+//! Runtime wiring: instantiates Sources, Scorer, DossierResearcher,
+//! MessageDrafter, FollowupGenerator, GmailClient/MockEmailSender, Hooks,
 //! TelegramChannel, and Pipeline from [`AppConfig`].
 
 use std::sync::Arc;
@@ -10,7 +11,10 @@ use get_hired_core::traits::{Channel, Source};
 use get_hired_llm::build_provider;
 use get_hired_llm::faux::FauxProvider;
 use get_hired_llm::provider::LlmProvider;
-use get_hired_outreach::{DossierResearcher, OpportunityScorer};
+use get_hired_outreach::{
+    DossierResearcher, EmailSender, FollowupGenerator, GmailClient, MessageDrafter,
+    MockEmailSender, OpportunityScorer,
+};
 use get_hired_pipeline::Pipeline;
 use get_hired_sources::{
     AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
@@ -76,7 +80,18 @@ pub fn build_telegram_channel(config: &AppConfig) -> Option<Arc<TelegramChannel>
     )))
 }
 
-/// Construct a full [`Pipeline`] wired with SQLite, LLMs, sources, hooks, and optional Telegram channel.
+/// Build the [`EmailSender`] (live [`GmailClient`] if configured, otherwise [`MockEmailSender`] for dry-run/faux).
+pub fn build_email_sender(config: &AppConfig, faux: bool) -> Result<Arc<dyn EmailSender>> {
+    if !faux && config.gmail.enabled && config.gmail.refresh_token.is_some() {
+        Ok(Arc::new(GmailClient::new(config.gmail.clone())?))
+    } else if config.dry_run || faux {
+        Ok(Arc::new(MockEmailSender::new()))
+    } else {
+        Ok(Arc::new(GmailClient::new(config.gmail.clone())?))
+    }
+}
+
+/// Construct a full [`Pipeline`] wired with SQLite, LLMs, sources, outreach/Gmail, hooks, and Telegram channel.
 pub async fn build_pipeline(
     config: &AppConfig,
     db: &Database,
@@ -85,20 +100,25 @@ pub async fn build_pipeline(
 ) -> Result<(Arc<Pipeline>, Option<Arc<TelegramChannel>>)> {
     let sources = build_sources(config, faux)?;
     let profile = ProfileRepo::load(db.pool()).await?;
-    let hooks = Pipeline::default_hooks(profile);
+    let hooks = Pipeline::default_hooks(profile.clone());
 
-    let (scorer_llm, researcher) = if faux {
+    let (scorer_llm, researcher, drafting_llm) = if faux {
         let f = Arc::new(seeded_faux_for_pipeline());
         let res = DossierResearcher::offline(f.clone())?;
-        (f as Arc<dyn LlmProvider>, res)
+        (f.clone() as Arc<dyn LlmProvider>, res, f as Arc<dyn LlmProvider>)
     } else {
         let scoring_llm = build_provider(&config.scoring_llm)?;
         let research_llm = build_provider(&config.scoring_llm)?;
+        let drafting_llm = build_provider(&config.drafting_llm)?;
         let res = DossierResearcher::new(research_llm)?;
-        (scoring_llm, res)
+        (scoring_llm, res, drafting_llm)
     };
 
     let scorer = OpportunityScorer::new(scorer_llm);
+    let drafter = MessageDrafter::new(drafting_llm.clone());
+    let followup_gen = FollowupGenerator::new(drafting_llm);
+    let email_sender = build_email_sender(config, faux)?;
+
     let tg = if faux {
         None
     } else {
@@ -107,15 +127,37 @@ pub async fn build_pipeline(
     let channel: Option<Arc<dyn Channel>> = override_channel
         .or_else(|| tg.as_ref().map(|t| t.clone() as Arc<dyn Channel>));
 
-    let pipeline = Arc::new(Pipeline::new(
-        db.clone(),
-        sources,
-        scorer,
-        researcher,
-        hooks,
-        channel,
-        config.dry_run,
-    ));
+    let mut safety = profile
+        .as_ref()
+        .map(|p| p.safety_limits.clone())
+        .unwrap_or_else(|| config.safety.clone());
+    safety.dry_run = config.dry_run;
+
+    let sender_email = config
+        .gmail
+        .sender_email
+        .clone()
+        .or_else(|| profile.map(|p| p.email));
+
+    let pipeline = Arc::new(
+        Pipeline::new(
+            db.clone(),
+            sources,
+            scorer,
+            researcher,
+            hooks,
+            channel,
+            config.dry_run,
+        )
+        .with_outreach(
+            drafter,
+            followup_gen,
+            email_sender,
+            sender_email,
+            safety,
+            config.auto_approve_sources.clone(),
+        ),
+    );
 
     Ok((pipeline, tg))
 }
@@ -160,6 +202,19 @@ fn seeded_faux_for_pipeline() -> FauxProvider {
             "tech_stack": ["Rust", "PostgreSQL"],
             "hook": "Noticed PulseStream handles 10M+ events/day in Rust",
             "contacts": [{"name": "Elena Vance", "role": "CTO", "email": "elena@pulsestream.example"}]
+        })
+        .to_string(),
+        serde_json::json!({
+            "subject": "Rust pipeline scale at PulseStream",
+            "body": "Hi Elena,\n\nNoticed PulseStream processes 10M+ events/day in Rust and PostgreSQL. I recently built distributed-cache in Rust with tokio and led a real-time 10M/day data pipeline that cut p99 latency by 60%.\n\nWould love to grab 15 minutes to chat about your backend challenges.\n\nBest,\nCandidate",
+            "hook_used": "10M+ events/day in Rust",
+            "evidence_ids": []
+        })
+        .to_string(),
+        serde_json::json!({
+            "verified": true,
+            "issues": [],
+            "revised_body": null
         })
         .to_string(),
     ]);

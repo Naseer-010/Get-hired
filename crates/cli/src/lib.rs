@@ -10,8 +10,8 @@ use clap::{Parser, Subcommand};
 /// get-hired: An agentic job search harness.
 ///
 /// Discovers startups, YC companies, and job opportunities,
-/// researches them, scores them, and sends daily Telegram digests
-/// — controlled via CLI/TUI and Telegram.
+/// researches them, drafts grounded outreach, routes approvals via Telegram,
+/// sends via Gmail OAuth2, and tracks replies & follow-ups.
 #[derive(Parser, Debug)]
 #[command(name = "get-hired", version, about, long_about = None)]
 #[command(propagate_version = true)]
@@ -63,23 +63,35 @@ pub enum Commands {
         faux: bool,
     },
 
-    /// Run the pipeline once (discover -> score -> research -> digest)
+    /// Run the pipeline once (discover -> score -> research -> draft -> track -> digest)
     Run {
-        /// Specific comma-separated stages to run: discover,score,research,digest
+        /// Specific comma-separated stages: discover,score,research,draft,track,digest
         #[arg(long, value_delimiter = ',')]
         stages: Option<Vec<String>>,
         /// Maximum opportunities to fetch/process per stage
         #[arg(long, default_value = "25")]
         limit: usize,
-        /// Use offline FauxSource and FauxProvider instead of live HTTP/LLM APIs
+        /// Use offline FauxSource, FauxProvider, and MockEmailSender
         #[arg(long)]
         faux: bool,
-        /// Deliver Telegram digest at the end of the run (if Telegram is configured)
+        /// Deliver Telegram digest at the end of the run
         #[arg(long)]
         send_digest: bool,
         /// Optional keyword filters passed to sources
         #[arg(long)]
         filter: Vec<String>,
+    },
+
+    /// Inspect, approve, edit, or skip outreach drafts
+    Drafts {
+        #[command(subcommand)]
+        action: DraftsAction,
+    },
+
+    /// Configure and authorize Gmail OAuth2 for sending & reply tracking
+    Gmail {
+        #[command(subcommand)]
+        action: GmailAction,
     },
 
     /// Show current status and statistics
@@ -198,6 +210,59 @@ pub enum SourcesAction {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum DraftsAction {
+    /// List drafts (optionally filtered by status: pending_approval, sent, skipped)
+    List {
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show full details of a single draft
+    Show {
+        /// Draft ID (full UUID or unique prefix)
+        id: String,
+    },
+    /// Approve and send a pending draft via ApprovalGate
+    Approve {
+        /// Draft ID (full UUID or unique prefix)
+        id: String,
+        /// Use MockEmailSender instead of live Gmail API
+        #[arg(long)]
+        faux: bool,
+    },
+    /// Replace a draft's message body
+    Edit {
+        /// Draft ID (full UUID or unique prefix)
+        id: String,
+        /// Updated message body
+        body: String,
+    },
+    /// Skip a pending draft
+    Skip {
+        /// Draft ID (full UUID or unique prefix)
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GmailAction {
+    /// Save Google OAuth2 client credentials and sender email to config.toml
+    Setup {
+        #[arg(long)]
+        client_id: String,
+        #[arg(long)]
+        client_secret: String,
+        #[arg(long)]
+        sender_email: String,
+    },
+    /// Run interactive local OAuth2 loopback authorization and save refresh_token
+    Auth,
+    /// Verify Gmail API connection by calling users/me/profile
+    Test,
+    /// Show current Gmail OAuth2 configuration (secrets masked)
+    Show,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum LlmAction {
     /// Test connection to configured LLM providers
     Test {
@@ -266,4 +331,9 @@ pub enum ConfigAction {
     Show,
     /// Show the resolved config file path
     Path,
+    /// Toggle dry-run mode in config.toml (`true` = safe simulated sends, `false` = live)
+    SetDryRun {
+        #[arg(action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
 }

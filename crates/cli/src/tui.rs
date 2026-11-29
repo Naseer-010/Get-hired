@@ -1,10 +1,12 @@
 //! Interactive Terminal UI (TUI) dashboard using ratatui + crossterm.
 //!
 //! Provides live inspection of workspace status, discovered/scored/researched
-//! opportunities with dossier hooks & Selection Coach tips, user profile &
-//! evidence bank, BYO LLM & Telegram settings, and the append-only audit log.
+//! opportunities with dossier hooks, outreach drafts + reply/follow-up tracking
+//! (with interactive Approve `[a]` and Skip `[x]` via `ApprovalGate`), profile &
+//! evidence bank, BYO LLM / Telegram / Gmail OAuth2 settings, and audit log.
 
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -22,18 +24,24 @@ use ratatui::{Frame, Terminal};
 
 use get_hired_core::profile::UserProfile;
 use get_hired_core::types::{Contact, Dossier};
-use get_hired_store::models::{AuditLogRow, EvidenceRow, OpportunityRow};
+use get_hired_pipeline::Pipeline;
+use get_hired_store::models::{
+    AuditLogRow, DraftRow, EvidenceRow, FollowupRow, OpportunityRow, SentMessageRow,
+};
 use get_hired_store::repos::{
-    AuditRepo, ContactRepo, DossierRepo, EvidenceRepo, OpportunityRepo, ProfileRepo,
+    AuditRepo, ContactRepo, DossierRepo, DraftRepo, EvidenceRepo, FollowupRepo, OpportunityRepo,
+    ProfileRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
 use crate::config::{mask_secret, AppConfig};
+use crate::runtime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Dashboard,
     Opportunities,
+    DraftsTracking,
     ProfileEvidence,
     ConfigKeys,
     AuditLog,
@@ -44,9 +52,10 @@ impl Tab {
         vec![
             "[1] Dashboard",
             "[2] Opportunities",
-            "[3] Profile & Evidence",
-            "[4] LLM & Telegram",
-            "[5] Audit Log",
+            "[3] Drafts & Tracking",
+            "[4] Profile & Evidence",
+            "[5] Integrations",
+            "[6] Audit Log",
         ]
     }
 
@@ -54,16 +63,18 @@ impl Tab {
         match self {
             Self::Dashboard => 0,
             Self::Opportunities => 1,
-            Self::ProfileEvidence => 2,
-            Self::ConfigKeys => 3,
-            Self::AuditLog => 4,
+            Self::DraftsTracking => 2,
+            Self::ProfileEvidence => 3,
+            Self::ConfigKeys => 4,
+            Self::AuditLog => 5,
         }
     }
 
     fn next(self) -> Self {
         match self {
             Self::Dashboard => Self::Opportunities,
-            Self::Opportunities => Self::ProfileEvidence,
+            Self::Opportunities => Self::DraftsTracking,
+            Self::DraftsTracking => Self::ProfileEvidence,
             Self::ProfileEvidence => Self::ConfigKeys,
             Self::ConfigKeys => Self::AuditLog,
             Self::AuditLog => Self::Dashboard,
@@ -74,7 +85,8 @@ impl Tab {
         match self {
             Self::Dashboard => Self::AuditLog,
             Self::Opportunities => Self::Dashboard,
-            Self::ProfileEvidence => Self::Opportunities,
+            Self::DraftsTracking => Self::Opportunities,
+            Self::ProfileEvidence => Self::DraftsTracking,
             Self::ConfigKeys => Self::ProfileEvidence,
             Self::AuditLog => Self::ConfigKeys,
         }
@@ -90,11 +102,15 @@ struct TuiState {
     active_tab: Tab,
     scroll: usize,
     selected_opp: usize,
+    selected_draft: usize,
     paused: bool,
     profile: Option<UserProfile>,
     evidence: Vec<EvidenceRow>,
     opportunities: Vec<OpportunityRow>,
     selected_detail: Option<OpportunityDetail>,
+    drafts: Vec<DraftRow>,
+    sent_messages: Vec<SentMessageRow>,
+    followups: Vec<FollowupRow>,
     stage_counts: Vec<(String, i64)>,
     opportunity_count: i64,
     audit: Vec<AuditLogRow>,
@@ -106,6 +122,9 @@ impl TuiState {
         let profile = ProfileRepo::load(db.pool()).await?;
         let evidence = EvidenceRepo::all(db.pool()).await?;
         let opportunities = OpportunityRepo::recent(db.pool(), 50).await?;
+        let drafts = DraftRepo::recent(db.pool(), 50).await?;
+        let sent_messages = SentMessageRepo::recent(db.pool(), 30).await?;
+        let followups = FollowupRepo::recent(db.pool(), 30).await?;
         let stage_counts = OpportunityRepo::count_by_stage(db.pool()).await?;
         let opportunity_count = OpportunityRepo::count_total(db.pool()).await?;
         let audit = AuditRepo::recent(db.pool(), 50).await?;
@@ -120,15 +139,19 @@ impl TuiState {
             active_tab: Tab::Dashboard,
             scroll: 0,
             selected_opp: 0,
+            selected_draft: 0,
             paused: false,
             profile,
             evidence,
             opportunities,
             selected_detail,
+            drafts,
+            sent_messages,
+            followups,
             stage_counts,
             opportunity_count,
             audit,
-            status_msg: "Ready • [Tab/1-5] tabs | [j/k] scroll/select | [p] pause | [r] refresh | [q] quit"
+            status_msg: "Ready • [Tab/1-6] tabs | [j/k] scroll | [a] approve draft | [x] skip draft | [p] pause | [r] refresh | [q] quit"
                 .to_string(),
         })
     }
@@ -138,11 +161,15 @@ impl TuiState {
             Ok(fresh) => {
                 let tab = self.active_tab;
                 let paused = self.paused;
-                let sel = self.selected_opp.min(fresh.opportunities.len().saturating_sub(1));
+                let sel_opp = self
+                    .selected_opp
+                    .min(fresh.opportunities.len().saturating_sub(1));
+                let sel_draft = self.selected_draft.min(fresh.drafts.len().saturating_sub(1));
                 *self = fresh;
                 self.active_tab = tab;
                 self.paused = paused;
-                self.selected_opp = sel;
+                self.selected_opp = sel_opp;
+                self.selected_draft = sel_draft;
                 if let Some(opp) = self.opportunities.get(self.selected_opp) {
                     self.selected_detail = Some(load_detail(db, &opp.id).await);
                 }
@@ -167,6 +194,14 @@ impl TuiState {
             }
         }
     }
+
+    fn move_draft_selection(&mut self, delta: isize) {
+        if self.drafts.is_empty() {
+            return;
+        }
+        let max_idx = self.drafts.len() - 1;
+        self.selected_draft = (self.selected_draft as isize + delta).clamp(0, max_idx as isize) as usize;
+    }
 }
 
 async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
@@ -183,6 +218,7 @@ async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
 /// Launch the interactive ratatui TUI dashboard.
 pub async fn run_tui(config: &AppConfig, db: &Database) -> Result<()> {
     let mut state = TuiState::load(db).await?;
+    let (pipeline, _) = runtime::build_pipeline(config, db, false, None).await?;
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -190,7 +226,7 @@ pub async fn run_tui(config: &AppConfig, db: &Database) -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = event_loop(&mut terminal, config, db, &mut state).await;
+    let res = event_loop(&mut terminal, config, db, &pipeline, &mut state).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -203,6 +239,7 @@ async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     config: &AppConfig,
     db: &Database,
+    pipeline: &Arc<Pipeline>,
     state: &mut TuiState,
 ) -> Result<()> {
     loop {
@@ -232,33 +269,60 @@ async fn event_loop(
                         state.scroll = 0;
                     }
                     KeyCode::Char('3') => {
-                        state.active_tab = Tab::ProfileEvidence;
+                        state.active_tab = Tab::DraftsTracking;
                         state.scroll = 0;
                     }
                     KeyCode::Char('4') => {
-                        state.active_tab = Tab::ConfigKeys;
+                        state.active_tab = Tab::ProfileEvidence;
                         state.scroll = 0;
                     }
                     KeyCode::Char('5') => {
+                        state.active_tab = Tab::ConfigKeys;
+                        state.scroll = 0;
+                    }
+                    KeyCode::Char('6') => {
                         state.active_tab = Tab::AuditLog;
                         state.scroll = 0;
                     }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if state.active_tab == Tab::Opportunities {
-                            state.move_opp_selection(db, 1).await;
-                        } else {
-                            state.scroll = state.scroll.saturating_add(1);
+                    KeyCode::Down | KeyCode::Char('j') => match state.active_tab {
+                        Tab::Opportunities => state.move_opp_selection(db, 1).await,
+                        Tab::DraftsTracking => state.move_draft_selection(1),
+                        _ => state.scroll = state.scroll.saturating_add(1),
+                    },
+                    KeyCode::Up | KeyCode::Char('k') => match state.active_tab {
+                        Tab::Opportunities => state.move_opp_selection(db, -1).await,
+                        Tab::DraftsTracking => state.move_draft_selection(-1),
+                        _ => state.scroll = state.scroll.saturating_sub(1),
+                    },
+                    KeyCode::Char('a') if state.active_tab == Tab::DraftsTracking => {
+                        if let Some(draft) = state.drafts.get(state.selected_draft).cloned() {
+                            match pipeline.approve_draft(&draft.id, "tui:operator", "tui").await {
+                                Ok(msg) => {
+                                    state.refresh(db).await;
+                                    state.status_msg = msg;
+                                }
+                                Err(e) => {
+                                    state.status_msg = format!("Approve failed: {}", e);
+                                }
+                            }
                         }
                     }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        if state.active_tab == Tab::Opportunities {
-                            state.move_opp_selection(db, -1).await;
-                        } else {
-                            state.scroll = state.scroll.saturating_sub(1);
+                    KeyCode::Char('x') if state.active_tab == Tab::DraftsTracking => {
+                        if let Some(draft) = state.drafts.get(state.selected_draft).cloned() {
+                            match pipeline.skip_draft(&draft.id).await {
+                                Ok(()) => {
+                                    state.refresh(db).await;
+                                    state.status_msg = format!("Skipped draft {}", draft.id);
+                                }
+                                Err(e) => {
+                                    state.status_msg = format!("Skip failed: {}", e);
+                                }
+                            }
                         }
                     }
                     KeyCode::Char('p') => {
                         state.paused = !state.paused;
+                        pipeline.set_paused(state.paused).await;
                         let ev = if state.paused {
                             "pipeline_paused"
                         } else {
@@ -312,6 +376,7 @@ fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState) {
     match state.active_tab {
         Tab::Dashboard => draw_dashboard(f, chunks[1], config, state),
         Tab::Opportunities => draw_opportunities(f, chunks[1], state),
+        Tab::DraftsTracking => draw_drafts_tracking(f, chunks[1], state),
         Tab::ProfileEvidence => draw_profile_evidence(f, chunks[1], state),
         Tab::ConfigKeys => draw_config_keys(f, chunks[1], config),
         Tab::AuditLog => draw_audit_log(f, chunks[1], state),
@@ -351,6 +416,17 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
             .join(" | ")
     };
 
+    let pending_drafts = state
+        .drafts
+        .iter()
+        .filter(|d| d.status == "pending_approval")
+        .count();
+    let replies = state
+        .sent_messages
+        .iter()
+        .filter(|m| m.reply_detected)
+        .count();
+
     let overview_lines = vec![
         Line::from(vec![
             Span::styled("Mode:            ", Style::default().fg(Color::Gray)),
@@ -374,8 +450,17 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
         ]),
         Line::from(format!("Profile:         {}", profile_name)),
         Line::from(format!("Evidence Bank:   {} entries", state.evidence.len())),
-        Line::from(format!("Opportunities:   {} total ({})", state.opportunity_count, stages_summary)),
-        Line::from(format!("Audit Events:    {} recent", state.audit.len())),
+        Line::from(format!(
+            "Opportunities:   {} total ({})",
+            state.opportunity_count, stages_summary
+        )),
+        Line::from(format!(
+            "Outreach:        {} drafts ({} pending) | {} sent | {} replies",
+            state.drafts.len(),
+            pending_drafts,
+            state.sent_messages.len(),
+            replies
+        )),
         Line::from(""),
         Line::from(Span::styled(
             "Enabled Discovery Sources",
@@ -404,7 +489,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
         )),
         Line::from("  [x] Goal 1: Core, LLM + Faux, SQLite, Profile & Evidence"),
         Line::from("  [x] Goal 2: YC/HN/ATS/RSS Sources, Scoring, Dossier, Telegram Digest"),
-        Line::from("  [ ] Goal 3: Drafting, Approval Gate, Gmail Send, Follow-ups"),
+        Line::from("  [x] Goal 3: Drafting, Approval Gate, Gmail Send, Follow-ups & Replies"),
         Line::from("  [ ] Goal 4: Browser Auto-Apply (Greenhouse, Lever, Ashby)"),
         Line::from("  [ ] Goal 5: Plugin API Freeze & MCP Support"),
     ];
@@ -435,7 +520,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
     let table = Table::new(
         opp_rows,
         [
-            Constraint::Length(12),
+            Constraint::Length(14),
             Constraint::Length(16),
             Constraint::Min(16),
             Constraint::Length(6),
@@ -490,7 +575,7 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
     let table = Table::new(
         opp_rows,
         [
-            Constraint::Length(12),
+            Constraint::Length(16),
             Constraint::Length(7),
             Constraint::Length(14),
             Constraint::Length(18),
@@ -594,6 +679,128 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
     f.render_widget(detail, rows[1]);
 }
 
+fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+
+    let draft_rows: Vec<Row> = state
+        .drafts
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let style = if i == state.selected_draft {
+                Style::default().bg(Color::DarkGray).fg(Color::White)
+            } else {
+                Style::default()
+            };
+            Row::new(vec![
+                Cell::from(d.status.clone()),
+                Cell::from(d.channel.clone()),
+                Cell::from(d.subject.clone().unwrap_or_else(|| "(DM)".to_string())),
+                Cell::from(d.hook.clone().unwrap_or_else(|| "-".to_string())),
+            ])
+            .style(style)
+        })
+        .collect();
+
+    let draft_table = Table::new(
+        draft_rows,
+        [
+            Constraint::Length(17),
+            Constraint::Length(10),
+            Constraint::Length(28),
+            Constraint::Min(20),
+        ],
+    )
+    .header(
+        Row::new(vec!["Status", "Channel", "Subject", "Hook"]).style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+    )
+    .block(Block::default().borders(Borders::ALL).title(format!(
+        " Outreach Drafts ({}, [a]=Approve & Send, [x]=Skip) ",
+        state.drafts.len()
+    )));
+    f.render_widget(draft_table, rows[0]);
+
+    let bottom = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(rows[1]);
+
+    let preview_lines = if let Some(d) = state.drafts.get(state.selected_draft) {
+        vec![
+            Line::from(Span::styled(
+                format!("Draft {} [{}]", d.id, d.status),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!(
+                "Subject: {}",
+                d.subject.as_deref().unwrap_or("(none)")
+            )),
+            Line::from(""),
+            Line::from(d.body.clone()),
+        ]
+    } else {
+        vec![Line::from(
+            "No drafts yet. Run `get-hired run --stages discover,score,research,draft --faux`.",
+        )]
+    };
+
+    let preview = Paragraph::new(preview_lines)
+        .block(Block::default().borders(Borders::ALL).title(" Draft Body "))
+        .wrap(Wrap { trim: false });
+    f.render_widget(preview, bottom[0]);
+
+    let mut track_lines = vec![Line::from(Span::styled(
+        format!(
+            "Sent Messages ({}) & Follow-ups ({})",
+            state.sent_messages.len(),
+            state.followups.len()
+        ),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    for m in state.sent_messages.iter().take(6) {
+        let reply_badge = if m.reply_detected {
+            format!(
+                "REPLY: {}",
+                m.reply_snippet.as_deref().unwrap_or("received")
+            )
+        } else {
+            "awaiting reply".to_string()
+        };
+        track_lines.push(Line::from(format!(
+            "• {} -> {} [{}]",
+            m.recipient_email,
+            m.gmail_thread_id.as_deref().unwrap_or("-"),
+            reply_badge
+        )));
+    }
+    for fu in state.followups.iter().take(6) {
+        track_lines.push(Line::from(format!(
+            "  ↳ Follow-up #{} [{}] @ {}",
+            fu.followup_number, fu.status, fu.scheduled_at
+        )));
+    }
+
+    let tracker = Paragraph::new(track_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Reply & Follow-up Tracking "),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(tracker, bottom[1]);
+}
+
 fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -675,80 +882,89 @@ fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
 fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
     let lines = vec![
         Line::from(Span::styled(
-            "Scoring LLM (cheap/fast filter)",
+            "Scoring LLM (cheap/fast filter) & Drafting LLM (strong writer)",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(format!("  Provider:  {}", config.scoring_llm.provider)),
-        Line::from(format!("  Model:     {}", config.scoring_llm.model)),
         Line::from(format!(
-            "  Base URL:  {}",
-            config.scoring_llm.base_url.as_deref().unwrap_or("(default)")
-        )),
-        Line::from(format!(
-            "  API Key:   {}",
+            "  Scoring:   {} / {} (key: {})",
+            config.scoring_llm.provider,
+            config.scoring_llm.model,
             mask_secret(config.scoring_llm.api_key.as_deref())
         )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Drafting LLM (strong writer)",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!("  Provider:  {}", config.drafting_llm.provider)),
-        Line::from(format!("  Model:     {}", config.drafting_llm.model)),
         Line::from(format!(
-            "  Base URL:  {}",
-            config.drafting_llm.base_url.as_deref().unwrap_or("(default)")
-        )),
-        Line::from(format!(
-            "  API Key:   {}",
+            "  Drafting:  {} / {} (key: {})",
+            config.drafting_llm.provider,
+            config.drafting_llm.model,
             mask_secret(config.drafting_llm.api_key.as_deref())
         )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Embedding LLM",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!("  Provider:  {}", config.embedding_llm.provider)),
-        Line::from(format!("  Model:     {}", config.embedding_llm.model)),
         Line::from(format!(
-            "  API Key:   {}",
+            "  Embedding: {} / {} (key: {})",
+            config.embedding_llm.provider,
+            config.embedding_llm.model,
             mask_secret(config.embedding_llm.api_key.as_deref())
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Telegram Channel & Schedule",
+            "Telegram Channel",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(format!("  Enabled:       {}", config.telegram.enabled)),
         Line::from(format!(
-            "  Bot Token:     {}",
-            mask_secret(config.telegram.bot_token.as_deref())
-        )),
-        Line::from(format!(
-            "  Chat ID:       {}",
+            "  Enabled:   {} | Bot Token: {} | Chat ID: {}",
+            config.telegram.enabled,
+            mask_secret(config.telegram.bot_token.as_deref()),
             config
                 .telegram
                 .chat_id
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "(not set)".to_string())
         )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Gmail OAuth2",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(format!(
+            "  Enabled:       {} | Sender: {}",
+            config.gmail.enabled,
+            config.gmail.sender_email.as_deref().unwrap_or("(not set)")
+        )),
+        Line::from(format!(
+            "  Client ID:     {}",
+            mask_secret(config.gmail.client_id.as_deref())
+        )),
+        Line::from(format!(
+            "  Refresh Token: {}",
+            mask_secret(config.gmail.refresh_token.as_deref())
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Cron Schedule & Safety",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::from(format!("  Discover Cron: {}", config.schedule.discover_cron)),
+        Line::from(format!("  Track Cron:    {}", config.schedule.track_cron)),
         Line::from(format!("  Digest Cron:   {}", config.schedule.digest_cron)),
+        Line::from(format!(
+            "  Daily Email Cap: {} | Max Followups: {} ({}d interval)",
+            config.safety.daily_email_cap,
+            config.safety.max_followups,
+            config.safety.followup_interval_days
+        )),
     ];
 
     let widget = Paragraph::new(lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" BYO API Keys, Telegram & Cron Schedule "),
+                .title(" BYO API Keys, Telegram, Gmail & Schedule "),
         )
         .wrap(Wrap { trim: false });
     f.render_widget(widget, area);

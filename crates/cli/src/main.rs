@@ -17,20 +17,25 @@ use tracing_subscriber::{fmt, EnvFilter};
 use get_hired_channels::{format_digest_messages, MockChannel, TelegramChannel};
 use get_hired_cli::config::{mask_secret, AppConfig};
 use get_hired_cli::{
-    profile, runtime, tui, Cli, Commands, ConfigAction, LlmAction, ProfileAction, SourcesAction,
-    TelegramAction,
+    profile, runtime, tui, Cli, Commands, ConfigAction, DraftsAction, GmailAction, LlmAction,
+    ProfileAction, SourcesAction, TelegramAction,
 };
 use get_hired_core::traits::{Channel, Outbound, OutboundKind, Source, SourceContext};
+use get_hired_core::types::DraftStatus;
 use get_hired_llm::build_provider;
 use get_hired_llm::config::LlmConfig;
 use get_hired_llm::faux::FauxProvider;
 use get_hired_llm::provider::{ChatMessage, CompletionRequest, EmbeddingRequest, LlmProvider};
+use get_hired_outreach::GmailClient;
 use get_hired_pipeline::{start_scheduler, RunOptions};
 use get_hired_sources::{
     AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
     YcSource, DEFAULT_YC_HIRING_URL,
 };
-use get_hired_store::repos::{AuditRepo, EvidenceRepo, OpportunityRepo, ProfileRepo};
+use get_hired_store::repos::{
+    AuditRepo, DraftRepo, EvidenceRepo, FollowupRepo, OpportunityRepo, ProfileRepo,
+    SentMessageRepo,
+};
 use get_hired_store::Database;
 
 #[tokio::main]
@@ -66,11 +71,13 @@ async fn main() -> Result<()> {
             send_digest,
             filter,
         } => cmd_run(stages, limit, faux, send_digest, filter, &config).await,
+        Commands::Drafts { action } => cmd_drafts(action, &config).await,
+        Commands::Gmail { action } => cmd_gmail(action, cfg_path, &mut config).await,
         Commands::Status => cmd_status(&config).await,
         Commands::Tui => cmd_tui(&config).await,
         Commands::Llm { action } => cmd_llm(action, cfg_path, &mut config).await,
         Commands::Telegram { action } => cmd_telegram(action, cfg_path, &mut config).await,
-        Commands::Config { action } => cmd_config(action, cfg_path, &config),
+        Commands::Config { action } => cmd_config(action, cfg_path, &mut config),
         Commands::Export {
             what,
             format,
@@ -125,7 +132,7 @@ async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Resu
         "  4. Ingest profile:      get-hired profile ingest {}",
         profile_path.display()
     );
-    println!("  5. Run pipeline:        get-hired run --faux");
+    println!("  5. Run pipeline:        get-hired run --faux --stages discover,score,research,draft");
     println!("  6. Open TUI dashboard:  get-hired tui");
     println!("  7. Start agent server:  get-hired serve --foreground");
 
@@ -385,10 +392,8 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
     println!("   Database:       {}", config.database_path);
     println!("   Dry-run:        {}", config.dry_run);
     println!("   Faux mode:      {}", faux);
-    println!(
-        "   Discover cron:  {}",
-        config.schedule.discover_cron
-    );
+    println!("   Discover cron:  {}", config.schedule.discover_cron);
+    println!("   Track cron:     {}", config.schedule.track_cron);
     println!("   Digest cron:    {}", config.schedule.digest_cron);
     println!(
         "   Telegram:       {}",
@@ -396,6 +401,14 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
             "connected (polling)"
         } else {
             "disabled"
+        }
+    );
+    println!(
+        "   Gmail OAuth2:   {}",
+        if config.gmail.enabled && config.gmail.refresh_token.is_some() {
+            "configured"
+        } else {
+            "dry-run/unconfigured"
         }
     );
 
@@ -414,7 +427,7 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
         }));
     }
 
-    println!("\nAgent server running (Goal 2 digest-only mode). Press Ctrl+C to stop.\n");
+    println!("\nAgent server running. Press Ctrl+C to stop.\n");
     tokio::signal::ctrl_c().await?;
 
     println!("\nShutting down agent server...");
@@ -449,6 +462,8 @@ async fn cmd_run(
                 run_discover: lower.iter().any(|s| s == "discover"),
                 run_score: lower.iter().any(|s| s == "score"),
                 run_research: lower.iter().any(|s| s == "research"),
+                run_draft: lower.iter().any(|s| s == "draft"),
+                run_track: lower.iter().any(|s| s == "track"),
                 send_digest: send_digest || lower.iter().any(|s| s == "digest"),
                 limit,
                 digest_limit: config.schedule.digest_limit,
@@ -463,6 +478,8 @@ async fn cmd_run(
             run_discover: true,
             run_score: true,
             run_research: true,
+            run_draft: true,
+            run_track: true,
             send_digest,
             limit,
             digest_limit: config.schedule.digest_limit,
@@ -474,8 +491,7 @@ async fn cmd_run(
         },
     };
 
-    // In faux mode without a live Telegram token, attach MockChannel when send_digest is requested
-    let mock_ch = if faux && opts.send_digest {
+    let mock_ch = if faux && (opts.send_digest || opts.run_draft) {
         Some(Arc::new(MockChannel::new()))
     } else {
         None
@@ -493,21 +509,25 @@ async fn cmd_run(
     let (pipeline, _) = runtime::build_pipeline(config, &db, faux, override_ch).await?;
     let report = pipeline.run_once(&opts).await?;
 
-    println!("\nPipeline Run Complete (faux={}):", faux);
+    println!("\nPipeline Run Complete (faux={}, dry_run={}):", faux, config.dry_run);
     println!("   Discovered:              {}", report.discovered);
     println!("   Deduped (skipped):       {}", report.deduped_skipped);
     println!("   Scored:                  {}", report.scored);
     println!("   Above threshold:         {}", report.above_threshold);
     println!("   Below threshold skipped: {}", report.below_threshold_skipped);
     println!("   Dossiers researched:     {}", report.researched);
+    println!("   Drafts generated:        {}", report.drafts_generated);
+    println!("   Auto-sent:               {}", report.auto_sent);
+    println!("   Replies detected:        {}", report.replies_detected);
+    println!("   Follow-ups prepared:     {}", report.followups_prepared);
     println!("   Digest items delivered:  {}", report.digest_items_sent);
 
     if let Some(m) = mock_ch {
         let msgs = m.sent_messages();
         if !msgs.is_empty() {
-            println!("\n--- Mock Telegram Digest Preview ---");
+            println!("\n--- Mock Telegram Messages ({}) ---", msgs.len());
             for msg in msgs {
-                println!("{}", msg.text);
+                println!("{}\n", msg.text);
             }
         }
     }
@@ -523,6 +543,160 @@ async fn cmd_run(
     Ok(())
 }
 
+/// Draft management commands (list, show, approve, edit, skip).
+async fn cmd_drafts(action: DraftsAction, config: &AppConfig) -> Result<()> {
+    let db = Database::new(&config.database_path).await?;
+
+    match action {
+        DraftsAction::List { status } => {
+            let rows = match status.as_deref() {
+                Some("pending") | Some("pending_approval") => {
+                    DraftRepo::by_status(db.pool(), DraftStatus::PendingApproval, 100)
+                        .await?
+                        .into_iter()
+                        .map(|d| (d.id.to_string(), d.status.as_str().to_string(), d.channel.to_string(), d.subject))
+                        .collect::<Vec<_>>()
+                }
+                _ => DraftRepo::recent(db.pool(), 50)
+                    .await?
+                    .into_iter()
+                    .map(|r| (r.id, r.status, r.channel, r.subject))
+                    .collect::<Vec<_>>(),
+            };
+
+            if rows.is_empty() {
+                println!("No drafts found.");
+            } else {
+                println!("\nOutreach Drafts ({}):\n", rows.len());
+                for (id, st, ch, subj) in rows {
+                    println!(
+                        "  {} | [{:16}] {:8} | {}",
+                        &id[..8.min(id.len())],
+                        st,
+                        ch,
+                        subj.as_deref().unwrap_or("(DM)")
+                    );
+                }
+            }
+        }
+        DraftsAction::Show { id } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let d = DraftRepo::get_by_id(db.pool(), &full_id).await?;
+            println!("\nDraft {}", d.id);
+            println!("  Status:   {:?}", d.status);
+            println!("  Channel:  {}", d.channel);
+            println!("  Subject:  {}", d.subject.as_deref().unwrap_or("(none)"));
+            println!("  Hook:     {}", d.hook.as_deref().unwrap_or("-"));
+            println!("  Evidence: {} refs", d.evidence_refs.len());
+            println!("\n{}\n", d.body);
+        }
+        DraftsAction::Approve { id, faux } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, faux, None).await?;
+            let msg = pipeline.approve_draft(&full_id, "cli:operator", "cli").await?;
+            println!("{}", msg);
+        }
+        DraftsAction::Edit { id, body } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            pipeline.edit_draft(&full_id, &body).await?;
+            println!("Updated draft {}", full_id);
+        }
+        DraftsAction::Skip { id } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            pipeline.skip_draft(&full_id).await?;
+            println!("Skipped draft {}", full_id);
+        }
+    }
+
+    db.close().await;
+    Ok(())
+}
+
+async fn resolve_draft_id(db: &Database, id_or_prefix: &str) -> Result<String> {
+    let recent = DraftRepo::recent(db.pool(), 500).await?;
+    let matches: Vec<String> = recent
+        .into_iter()
+        .map(|r| r.id)
+        .filter(|id| id == id_or_prefix || id.starts_with(id_or_prefix))
+        .collect();
+    match matches.len() {
+        0 => anyhow::bail!("No draft matching '{}'", id_or_prefix),
+        1 => Ok(matches.into_iter().next().unwrap()),
+        _ => anyhow::bail!("Ambiguous draft prefix '{}'; provide more characters", id_or_prefix),
+    }
+}
+
+/// Gmail OAuth2 setup, loopback auth, and verification commands.
+async fn cmd_gmail(
+    action: GmailAction,
+    cli_cfg: Option<&str>,
+    config: &mut AppConfig,
+) -> Result<()> {
+    match action {
+        GmailAction::Setup {
+            client_id,
+            client_secret,
+            sender_email,
+        } => {
+            config.gmail.client_id = Some(client_id);
+            config.gmail.client_secret = Some(client_secret);
+            config.gmail.sender_email = Some(sender_email.clone());
+            config.gmail.enabled = true;
+            if config.gmail.redirect_port == 0 {
+                config.gmail.redirect_port = 8765;
+            }
+            let saved = config.save(cli_cfg)?;
+            println!(
+                "Saved Gmail OAuth2 client settings for {} in {}",
+                sender_email,
+                saved.display()
+            );
+            println!("Next step: run `get-hired gmail auth` to authorize via browser.");
+            Ok(())
+        }
+        GmailAction::Auth => {
+            let client = GmailClient::new(config.gmail.clone())?;
+            let refresh_token = client.run_local_oauth_flow().await?;
+            config.gmail.refresh_token = Some(refresh_token);
+            config.gmail.enabled = true;
+            let saved = config.save(cli_cfg)?;
+            println!("Saved Gmail OAuth2 refresh_token to {}", saved.display());
+            println!("Verify with: get-hired gmail test");
+            Ok(())
+        }
+        GmailAction::Test => {
+            let client = GmailClient::new(config.gmail.clone())?;
+            let email = client.verify_profile().await?;
+            println!("Gmail OAuth2 connected successfully as {}", email);
+            Ok(())
+        }
+        GmailAction::Show => {
+            println!("\nGmail OAuth2 Configuration:\n");
+            println!("  Enabled:       {}", config.gmail.enabled);
+            println!(
+                "  Sender email:  {}",
+                config.gmail.sender_email.as_deref().unwrap_or("(not set)")
+            );
+            println!(
+                "  Client ID:     {}",
+                mask_secret(config.gmail.client_id.as_deref())
+            );
+            println!(
+                "  Client Secret: {}",
+                mask_secret(config.gmail.client_secret.as_deref())
+            );
+            println!(
+                "  Refresh Token: {}",
+                mask_secret(config.gmail.refresh_token.as_deref())
+            );
+            println!("  Redirect Port: {}", config.gmail.redirect_port);
+            Ok(())
+        }
+    }
+}
+
 /// Show current status.
 async fn cmd_status(config: &AppConfig) -> Result<()> {
     let db = Database::new(&config.database_path).await?;
@@ -531,6 +705,16 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
     let audit = AuditRepo::recent(db.pool(), 5).await?;
     let evidence_count = EvidenceRepo::all(db.pool()).await?.len();
     let profile = ProfileRepo::load(db.pool()).await?;
+    let pending_drafts = DraftRepo::by_status(db.pool(), DraftStatus::PendingApproval, 100)
+        .await?
+        .len();
+    let sent_count = SentMessageRepo::recent(db.pool(), 100).await?.len();
+    let reply_count = SentMessageRepo::count_replies(db.pool()).await?;
+    let scheduled_fu = FollowupRepo::recent(db.pool(), 100)
+        .await?
+        .into_iter()
+        .filter(|f| f.status == "scheduled")
+        .count();
 
     println!("\nget-hired Status\n");
     println!("   Database:      {}", config.database_path);
@@ -550,6 +734,18 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
         } else {
             "disabled"
         }
+    );
+    println!(
+        "   Gmail OAuth2:  {}",
+        if config.gmail.enabled && config.gmail.refresh_token.is_some() {
+            "configured"
+        } else {
+            "unconfigured (dry-run ready)"
+        }
+    );
+    println!(
+        "   Outreach:      pending_drafts={} | sent={} | replies={} | followups_queued={}",
+        pending_drafts, sent_count, reply_count, scheduled_fu
     );
     println!(
         "   Sources:       yc={} hn={} gh={} lever={} ashby={} workable={} rss={}",
@@ -858,7 +1054,10 @@ async fn cmd_telegram(
                     metadata: None,
                 })
                 .await?;
-                println!("Sent verification message to chat_id {:?}", config.telegram.chat_id);
+                println!(
+                    "Sent verification message to chat_id {:?}",
+                    config.telegram.chat_id
+                );
             }
             Ok(())
         }
@@ -916,7 +1115,11 @@ async fn cmd_telegram(
 }
 
 /// Config management commands.
-fn cmd_config(action: ConfigAction, cli_cfg: Option<&str>, config: &AppConfig) -> Result<()> {
+fn cmd_config(
+    action: ConfigAction,
+    cli_cfg: Option<&str>,
+    config: &mut AppConfig,
+) -> Result<()> {
     match action {
         ConfigAction::Generate { output } => {
             let default_config = AppConfig::generate_default_config();
@@ -954,12 +1157,36 @@ fn cmd_config(action: ConfigAction, cli_cfg: Option<&str>, config: &AppConfig) -
                 sanitized.telegram.bot_token =
                     Some(mask_secret(config.telegram.bot_token.as_deref()));
             }
+            if sanitized.gmail.client_secret.is_some() {
+                sanitized.gmail.client_secret =
+                    Some(mask_secret(config.gmail.client_secret.as_deref()));
+            }
+            if sanitized.gmail.refresh_token.is_some() {
+                sanitized.gmail.refresh_token =
+                    Some(mask_secret(config.gmail.refresh_token.as_deref()));
+            }
             let resolved = toml::to_string_pretty(&sanitized)?;
             println!("{}", resolved);
             Ok(())
         }
         ConfigAction::Path => {
             println!("{}", AppConfig::resolve_config_path(cli_cfg).display());
+            Ok(())
+        }
+        ConfigAction::SetDryRun { enabled } => {
+            config.dry_run = enabled;
+            config.safety.dry_run = enabled;
+            let saved = config.save(cli_cfg)?;
+            println!(
+                "Set dry_run={} in {} ({})",
+                enabled,
+                saved.display(),
+                if enabled {
+                    "safe simulated sends"
+                } else {
+                    "LIVE outreach sending enabled"
+                }
+            );
             Ok(())
         }
     }
@@ -1030,16 +1257,20 @@ async fn cmd_export(
                 "opportunities" => {
                     serde_json::to_value(OpportunityRepo::recent(db.pool(), 1000).await?)?
                 }
+                "drafts" => serde_json::to_value(DraftRepo::recent(db.pool(), 1000).await?)?,
                 "audit" => serde_json::to_value(AuditRepo::recent(db.pool(), 1000).await?)?,
                 "profile" => serde_json::to_value(ProfileRepo::load(db.pool()).await?)?,
                 "all" => serde_json::json!({
                     "profile": ProfileRepo::load(db.pool()).await?,
                     "evidence": EvidenceRepo::all(db.pool()).await?,
                     "opportunities": OpportunityRepo::recent(db.pool(), 1000).await?,
+                    "drafts": DraftRepo::recent(db.pool(), 1000).await?,
+                    "sent_messages": SentMessageRepo::recent(db.pool(), 1000).await?,
+                    "followups": FollowupRepo::recent(db.pool(), 1000).await?,
                     "audit_log": AuditRepo::recent(db.pool(), 1000).await?,
                 }),
                 other => anyhow::bail!(
-                    "Unknown export target '{}'. Expected: opportunities, evidence, audit, profile, all",
+                    "Unknown export target '{}'. Expected: opportunities, drafts, evidence, audit, profile, all",
                     other
                 ),
             };
