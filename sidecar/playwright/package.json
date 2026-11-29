@@ -1,0 +1,11 @@
+{
+  "name": "get-hired-playwright-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Single-instance headless Chromium Playwright sidecar driven over stdio JSON-lines by get-hired-apply",
+  "main": "index.mjs",
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
