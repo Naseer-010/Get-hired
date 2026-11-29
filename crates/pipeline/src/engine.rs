@@ -605,6 +605,9 @@ impl Pipeline {
                     continue;
                 }
             }
+            if !is_retry_eligible(&self.db, &opp_id, self.max_retries).await {
+                continue;
+            }
 
             let contacts = ContactRepo::for_opportunity(self.db.pool(), &opp_id)
                 .await
@@ -702,6 +705,13 @@ impl Pipeline {
                     }
                 }
                 Err(e) => {
+                    record_retry_failure(
+                        &self.db,
+                        &opp_id,
+                        OpportunityStage::Researched.as_str(),
+                        &e.to_string(),
+                    )
+                    .await;
                     report
                         .errors
                         .push(format!("Draft failed for {}: {}", opp.company, e));
@@ -757,6 +767,9 @@ impl Pipeline {
                     continue;
                 }
             }
+            if !is_retry_eligible(&self.db, &opp_id, self.max_retries).await {
+                continue;
+            }
 
             let Some(ref raw_url) = opp.url else {
                 continue;
@@ -799,6 +812,13 @@ impl Pipeline {
         {
             Ok(s) => s,
             Err(e) => {
+                record_retry_failure(
+                    &self.db,
+                    &opp_id,
+                    opp.stage.as_str(),
+                    &e.to_string(),
+                )
+                .await;
                 report
                     .errors
                     .push(format!("Browser open failed ({}): {}", opp.company, e));
@@ -985,7 +1005,7 @@ impl Pipeline {
         .await;
         report.applications_filled += 1;
 
-        let ev = PipelineEvent::new(EventKind::ApplicationStarted)
+        let ev = PipelineEvent::new(EventKind::ApplicationDrafted)
             .with_opportunity(opp.id)
             .with_data(serde_json::json!({
                 "title": opp.title,
