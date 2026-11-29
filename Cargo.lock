@@ -1005,6 +1005,8 @@ name = "get-hired-outreach"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "base64 0.22.1",
  "chrono",
  "get-hired-core",
  "get-hired-llm",
@@ -1015,6 +1017,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
