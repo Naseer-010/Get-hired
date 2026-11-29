@@ -216,7 +216,7 @@ async function handleCommand(cmd) {
         context = null;
         page = null;
       }
-      return { ok: true };
+      return { ok: true, shouldExit: true };
     }
     default:
       throw new Error(`Unknown op: ${cmd.op}`);
@@ -230,7 +230,12 @@ rl.on("line", async (line) => {
   try {
     const cmd = JSON.parse(trimmed);
     const res = await handleCommand(cmd);
+    const shouldExit = Boolean(res?.shouldExit);
+    if (shouldExit) delete res.shouldExit;
     process.stdout.write(JSON.stringify(res) + "\n");
+    if (shouldExit) {
+      rl.close();
+    }
   } catch (err) {
     process.stdout.write(JSON.stringify({ ok: false, error: err.message }) + "\n");
   }

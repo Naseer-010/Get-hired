@@ -59,6 +59,10 @@ crossterm = "0.28"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
+# MCP & JSON Schema
+rmcp = { version = "3.12.0", features = ["server", "client", "macros", "transport-io", "transport-child-process", "schemars"] }
+schemars = "1"
+
 # Internal crates
 get-hired-core = { path = "crates/core" }
 get-hired-llm = { path = "crates/llm" }
@@ -67,6 +71,7 @@ get-hired-sources = { path = "crates/sources" }
 get-hired-outreach = { path = "crates/outreach" }
 get-hired-apply = { path = "crates/apply" }
 get-hired-channels = { path = "crates/channels" }
+get-hired-plugin-api = { path = "crates/plugin-api" }
 get-hired-pipeline = { path = "crates/pipeline" }
 
 [profile.dev]

@@ -2,7 +2,7 @@
 
 An agentic, Rust-native job search and startup outreach harness built around a durable SQLite pipeline, type-safe human approval gates, an evidence-grounded claim bank, and Telegram/TUI control.
 
-> **Current Status — Goal 4 Complete (Weeks 4–5):** Automated ATS application form-filling implemented for **Greenhouse, Lever, and Ashby** via a single-instance Node.js Playwright Chromium sidecar, pre-submit filled-form screenshot approval cards in Telegram (`Approve` / `Skip`), passive CAPTCHA detection & handoff pause (never bypasses CAPTCHAs), one-time Telegram / CLI **Answer Bank** persistence for sensitive/custom questions, type-safe `submit_application(driver, Approved<SubmitRequest>)`, plus `apply` / `answers` CLI commands and the **`[4] Applications`** TUI tab. Safe `dry_run = true` remains enabled by default.
+> **Current Status — All 5 Roadmap Goals Complete (Telegram-only edition):** Full end-to-end agentic harness implemented with all 10 Rust crates active — frozen [`get-hired-plugin-api`](file:///home/nquzet/Codes/Projects/get-hired/crates/plugin-api/src/lib.rs) (`v0.1.0`), official [`rmcp`](https://crates.io/crates/rmcp) MCP client/server stdio integration, read-only MCP tool bridging into dossier synthesis, single-instance Playwright ATS form-filling (Greenhouse, Lever, Ashby), Gmail OAuth2 outreach + follow-ups, Telegram screenshot/approval cards, and a 7-tab `ratatui` TUI. Safe `dry_run = true` remains enabled by default.
 
 ---
 
@@ -19,32 +19,32 @@ An agentic, Rust-native job search and startup outreach harness built around a d
 └────────────┘   │ [Approval gate] → Send / Submit → Track → Follow-up            │
                  └──────┬───────────────────┬──────────────────┬──────────────────┘
                         │                   │                  │
-                  LLM providers      Browser sidecar     Evidence & Answer
-                  (trait + faux)    (Playwright 1-tab)   Banks (SQLite)
+                  LLM providers      Browser sidecar &    Evidence & Answer
+                  (trait + faux)    MCP Tools (rmcp 3.12)   Banks (SQLite)
 ```
 
 ### Workspace Crates & Sidecar
 
 | Crate / Component | Purpose | Status |
 | :--- | :--- | :--- |
-| `get-hired-core` | Domain types (`Opportunity`, `Contact`, `Draft`, `Application`, `Dossier`), `ApprovalGate` & `Approved<T>`, `EvidenceBank`, `UserProfile` (`resume_path`), events, and extension traits (`Source`, `Tool`, `Hook`, `Channel`) | Implemented |
+| `get-hired-core` | Domain types (`Opportunity`, `Contact`, `Draft`, `Application`, `Dossier`), `ApprovalGate` & `Approved<T>`, `EvidenceBank`, `UserProfile` (`resume_path`), events (`OpportunityScored`, `DraftGenerated`, `ApplicationDrafted`, `ApplicationStarted`, `ApplicationSubmitted`), and extension traits (`Source`, `Tool`, `Hook`, `Channel`) | Implemented |
 | `get-hired-llm` | `LlmProvider` trait, OpenAI-compatible adapter (OpenAI, OpenRouter, Gemini OpenAI-compat, Ollama), Anthropic Claude adapter, provider factory, and deterministic `FauxProvider` | Implemented |
 | `get-hired-store` | SQLite persistence via `sqlx` (14-table schema across `001` + `002` migrations, WAL mode, FIFO stage queries, repos for `opportunities`, `dossiers`, `contacts`, `drafts`, `applications`, `sent_messages`, `followups`, `pipeline_state`, `evidence`, `user_profile`, `audit_log`, `answer_bank`, `daily_stats`) | Implemented |
 | `get-hired-sources` | YC Directory (`yc-oss` JSON API), HN Algolia ("Who is hiring"), Greenhouse, Lever, Ashby, Workable, Funding RSS (`feed-rs`), and `FauxSource` | Implemented |
-| `get-hired-outreach` | Prompt-injection-delimited `OpportunityScorer`, read-only `DossierResearcher`, two-pass evidence-verified `MessageDrafter`, `FollowupGenerator`, `GmailClient` (OAuth2 + Base64URL MIME + reply detection) & `MockEmailSender`, and `SelectionCoachHook` | Implemented |
+| `get-hired-outreach` | Prompt-injection-delimited `OpportunityScorer`, read-only `DossierResearcher` (supports read-only [`Tool`](file:///home/nquzet/Codes/Projects/get-hired/crates/core/src/traits.rs#L40) / MCP tools), two-pass evidence-verified `MessageDrafter`, `FollowupGenerator`, `GmailClient` (OAuth2 + Base64URL MIME + reply detection) & `MockEmailSender`, and `SelectionCoachHook` | Implemented |
 | `get-hired-apply` | ATS form adapters (`GreenhouseAdapter`, `LeverAdapter`, `AshbyAdapter`), single-instance `PlaywrightSidecar` & `MockBrowserDriver`, Answer Bank & LLM field resolver with sensitive-question protection, and `submit_application(driver, Approved<SubmitRequest>)` | Implemented |
 | `sidecar/playwright` | Single-instance Node.js Playwright Chromium bridge (`open`, `fill`, `submit`, `close`, full-page screenshots, passive reCAPTCHA/hCaptcha/Turnstile/Altcha detection) | Implemented |
 | `get-hired-channels` | Telegram (`teloxide`) channel with HTML digest formatter, screenshot `send_photo` approval cards (`Approve`/`Skip`), copy-paste DM cards, CAPTCHA handoff alerts, interactive Question -> Answer Bank prompting, `/pause`/`/resume`/`/status`/`/digest`, and `MockChannel` | Implemented |
-| `get-hired-pipeline` | Durable state machine (`Discover -> Dedupe -> Score -> Research -> Draft / Apply -> [ApprovalGate] -> Send / Submit -> Track -> Follow-up -> Digest`), retry backoff, `/pause` kill switch, and `tokio-cron-scheduler` jobs | Implemented |
-| `get-hired-cli` | `clap` CLI binary (`get-hired`), `figment` layered TOML/env config, profile/evidence ingestion, BYO API keys, `sources`, `drafts`, `apply`, `answers`, `gmail`, `run`, `serve`, `telegram`, `export`, and 7-tab `ratatui` TUI | Implemented |
-| `get-hired-plugin-api` | Public extension traits & MCP (`rmcp`) integration | Stub (Goal 5) |
+| `get-hired-pipeline` | Durable state machine (`Discover -> Dedupe -> Score -> Research -> Draft / Apply -> [ApprovalGate] -> Send / Submit -> Track -> Follow-up -> Digest`), retry backoff via `pipeline_state`, `/pause` kill switch, `tokio-cron-scheduler` jobs, and `DatabaseMcpBackend` | Implemented |
+| `get-hired-plugin-api` | Frozen public plugin API (`PLUGIN_API_VERSION = "0.1.0"`), re-exported traits & domain contracts, `PluginRegistry` (`ToolSafety::ReadOnly` vs `Gated`), and `rmcp 3.12.0` MCP client (`McpClientManager`, `McpToolAdapter`) & read-only stdio server (`GetHiredMcpServer`) behind `mcp` feature flag | Implemented |
+| `get-hired-cli` | `clap` CLI binary (`get-hired`), `figment` layered TOML/env config, profile/evidence ingestion, BYO API keys, `sources`, `drafts`, `apply`, `answers`, `gmail`, `mcp`, `plugins`, `run`, `serve`, `telegram`, `export`, and 7-tab `ratatui` TUI | Implemented |
 
 ---
 
 ## Quickstart
 
 ### Prerequisites
-- Rust toolchain (`1.85+` recommended for `teloxide 0.17`, `cargo`)
+- Rust toolchain (`1.88+` recommended for `rmcp 3.12` and `teloxide 0.17`, `cargo`)
 - Node.js `20+` and Google Chrome / Chromium (for live Playwright ATS form-filling via `sidecar/playwright`; install Playwright dependency inside `sidecar/playwright` via `npm install` when running live browser fills, or use `--faux` with `MockBrowserDriver`)
 - *(Optional, faster builds on low-RAM machines)* `mold` linker and `sccache`
 
@@ -132,6 +132,24 @@ get-hired apply skip <APP_ID_PREFIX>
 # Export applications or answers
 get-hired export applications --format csv
 get-hired export answers --format json
+```
+
+### 6. Plugins & Model Context Protocol (`rmcp`)
+
+`get-hired-plugin-api` freezes the public `Source`, `Tool`, `Hook`, and `Channel` contracts (`PLUGIN_API_VERSION = "0.1.0"`, `mcp` feature enabled by default). You can connect external stdio MCP servers (read-only tools automatically assist dossier research) or expose `get-hired`'s own read-only MCP workspace server (`get_status`, `list_opportunities`, `search_evidence`, `list_drafts`, `list_applications`, `list_answer_bank`):
+
+```bash
+# Inspect frozen plugin API version and registered manifests
+get-hired plugins
+
+# Connect an external stdio MCP server (flag --arg accepts hyphenated args like -y)
+get-hired mcp add fetch npx --arg -y --arg @modelcontextprotocol/server-fetch
+get-hired mcp list
+get-hired mcp test fetch
+get-hired mcp remove fetch
+
+# Expose get-hired as a read-only MCP stdio server (logs strictly to stderr)
+get-hired mcp serve
 
 # Switch dry-run off only when ready for live Gmail sending / live ATS submission
 get-hired config set-dry-run false
@@ -153,4 +171,4 @@ get-hired tui
 - [x] **Goal 2 (Weeks 1–2):** YC, HN, ATS (`Greenhouse`, `Lever`, `Ashby`, `Workable`) & RSS sources, scoring rubric + read-only dossier research, Selection Coach hook, daily Telegram digest, cron scheduler, TUI Opportunities inspector.
 - [x] **Goal 3 (Week 3):** Evidence-verified drafting + copy-paste DM drafts, Telegram/CLI/TUI `ApprovalGate` (`Approve` / `Edit` / `Skip` + `/pause`), Gmail OAuth2 sending (daily cap + no repeat contact), thread reply detection, and automatic follow-up tracking.
 - [x] **Goal 4 (Weeks 4–5):** Automated form-filling sidecar for Greenhouse, Lever, and Ashby with screenshot approval, Answer Bank prompting, and passive CAPTCHA handoff.
-- [ ] **Goal 5 (After):** Plugin API freeze and MCP (`rmcp`) tool ecosystem support.
+- [x] **Goal 5 (After):** Plugin API freeze (`get-hired-plugin-api`) and MCP (`rmcp`) client/server integration *(Telegram-only edition per user constraint; WhatsApp omitted)*.
