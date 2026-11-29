@@ -34,6 +34,7 @@ impl Hook for SelectionCoachHook {
             event.kind,
             EventKind::OpportunityScored
                 | EventKind::DraftGenerated
+                | EventKind::ApplicationDrafted
                 | EventKind::ApplicationStarted
         ) {
             return HookAction::Continue;

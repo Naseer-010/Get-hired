@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tracing::{debug, instrument, warn};
 use url::Url;
 
+use get_hired_core::traits::Tool;
 use get_hired_core::types::{Contact, Dossier, Opportunity};
 use get_hired_llm::provider::{ChatMessage, CompletionRequest, LlmProvider};
 
@@ -29,11 +30,13 @@ pub struct DossierResult {
     pub contacts: Vec<Contact>,
 }
 
-/// Researches high-scoring opportunities using read-only HTTP fetches + LLM synthesis.
+/// Researches high-scoring opportunities using read-only HTTP fetches, optional
+/// read-only [`Tool`] / MCP integrations, and LLM synthesis (zero send tools).
 pub struct DossierResearcher {
     client: Client,
     llm: Arc<dyn LlmProvider>,
     skip_http: bool,
+    read_only_tools: Vec<Arc<dyn Tool>>,
 }
 
 impl DossierResearcher {
@@ -46,6 +49,7 @@ impl DossierResearcher {
             client,
             llm,
             skip_http: false,
+            read_only_tools: Vec::new(),
         })
     }
 
@@ -54,6 +58,14 @@ impl DossierResearcher {
         let mut r = Self::new(llm)?;
         r.skip_http = true;
         Ok(r)
+    }
+
+    /// Attach read-only tools (e.g., MCP research/search tools from [`PluginRegistry::read_only_tools`]).
+    ///
+    /// Dossier research NEVER receives send or submit tools (prompt-injection safety invariant).
+    pub fn with_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
+        self.read_only_tools = tools;
+        self
     }
 
     /// Research the opportunity's company site & metadata and build a [`DossierResult`].
@@ -79,6 +91,33 @@ impl DossierResearcher {
                     {
                         break;
                     }
+                }
+            }
+        }
+
+        // Augment with configured read-only tools (such as external MCP search/fetch tools)
+        for tool in &self.read_only_tools {
+            if fetched_snippets.iter().map(|s| s.len()).sum::<usize>() >= MAX_SYNTHESIS_CHARS {
+                break;
+            }
+            let args = build_research_tool_args(tool.as_ref(), opp);
+            match tool.call(args).await {
+                Ok(val) => {
+                    let snippet: String = match val {
+                        serde_json::Value::String(s) => s,
+                        other => other.to_string(),
+                    }
+                    .chars()
+                    .take(1200)
+                    .collect();
+                    if !snippet.trim().is_empty() {
+                        let label = format!("tool:{}", tool.name());
+                        raw_sources.push(label.clone());
+                        fetched_snippets.push(format!("[Tool: {}]\n{}", label, snippet));
+                    }
+                }
+                Err(e) => {
+                    debug!(tool = tool.name(), error = %e, "Skipping research tool error");
                 }
             }
         }
@@ -241,11 +280,77 @@ fn extract_visible_text(html: &str) -> String {
         .collect()
 }
 
+fn build_research_tool_args(tool: &dyn Tool, opp: &Opportunity) -> serde_json::Value {
+    let schema = tool.schema();
+    let mut map = serde_json::Map::new();
+    let query_str = format!("{} {}", opp.company, opp.title);
+
+    if let Some(props) = schema
+        .parameters
+        .get("properties")
+        .and_then(|v| v.as_object())
+    {
+        if props.contains_key("query") {
+            map.insert("query".to_string(), serde_json::json!(query_str));
+        }
+        if props.contains_key("q") {
+            map.insert("q".to_string(), serde_json::json!(query_str));
+        }
+        if props.contains_key("company") {
+            map.insert("company".to_string(), serde_json::json!(opp.company));
+        }
+        if props.contains_key("url") {
+            if let Some(ref u) = opp.url {
+                map.insert("url".to_string(), serde_json::json!(u));
+            }
+        }
+        if map.is_empty() {
+            if let Some(first_key) = props.keys().next() {
+                map.insert(first_key.clone(), serde_json::json!(query_str));
+            }
+        }
+    } else {
+        map.insert("query".to_string(), serde_json::json!(query_str));
+    }
+    serde_json::Value::Object(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use get_hired_core::traits::ToolSchema;
     use get_hired_core::types::SourceKind;
     use get_hired_llm::faux::FauxProvider;
+
+    struct MockResearchTool;
+
+    #[async_trait::async_trait]
+    impl Tool for MockResearchTool {
+        fn name(&self) -> &str {
+            "mock_github_lookup"
+        }
+
+        fn schema(&self) -> ToolSchema {
+            ToolSchema {
+                name: "mock_github_lookup".to_string(),
+                description: "Look up recent commits and launches".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "company": { "type": "string" }
+                    }
+                }),
+            }
+        }
+
+        async fn call(&self, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+            Ok(serde_json::json!(format!(
+                "Recent GitHub release v0.9 for {}",
+                args["company"].as_str().unwrap_or("unknown")
+            )))
+        }
+    }
 
     #[tokio::test]
     async fn test_dossier_offline_synthesis() {
@@ -275,5 +380,37 @@ mod tests {
         assert_eq!(result.contacts.len(), 1);
         assert_eq!(result.contacts[0].name, "Jane Lin");
         assert_eq!(result.contacts[0].twitter.as_deref(), Some("@janelin"));
+    }
+
+    #[tokio::test]
+    async fn test_dossier_read_only_tool_invocation() {
+        let faux = Arc::new(FauxProvider::new());
+        faux.queue_response(
+            serde_json::json!({
+                "company_summary": "HyperionDB open-sourced v0.9.",
+                "founder_bios": [],
+                "recent_news": ["v0.9"],
+                "tech_stack": ["Rust"],
+                "hook": "Congrats on HyperionDB v0.9 release",
+                "contacts": []
+            })
+            .to_string(),
+        );
+
+        let researcher = DossierResearcher::offline(faux.clone())
+            .unwrap()
+            .with_tools(vec![Arc::new(MockResearchTool)]);
+        let opp = Opportunity::new("Founding Eng", "HyperionDB", SourceKind::YcDirectory);
+        let result = researcher.research(&opp).await.unwrap();
+
+        assert!(result
+            .dossier
+            .raw_sources
+            .iter()
+            .any(|s| s == "tool:mock_github_lookup"));
+        let logged = faux.get_requests();
+        assert!(logged[0].messages[1]
+            .content
+            .contains("Recent GitHub release v0.9 for HyperionDB"));
     }
 }
