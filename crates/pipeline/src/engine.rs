@@ -1,5 +1,6 @@
 //! Durable state-machine pipeline engine for Discovery, Scoring, Dossier Research,
-//! Drafting + Verification, Approval Gate, Gmail Sending, Reply Tracking, and Follow-ups.
+//! Drafting + Verification, Approval Gate, Gmail Sending, Reply Tracking, Follow-ups,
+//! and Headless ATS Job Applications (Greenhouse, Lever, Ashby).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,8 +11,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{error, info, instrument, warn};
 
+use get_hired_apply::{
+    apply_form_url, select_adapter, submit_application, BrowserDriver, SubmitRequest,
+};
 use get_hired_channels::{
-    format_digest_with_status, format_draft_approval_card, format_reply_alert, DigestItem,
+    format_application_approval_card, format_captcha_alert, format_digest_with_status,
+    format_draft_approval_card, format_question_prompt, format_reply_alert, DigestItem,
     OutreachStatusSummary,
 };
 use get_hired_core::approval::{ApprovalDecision, ApprovalGate};
@@ -21,15 +26,17 @@ use get_hired_core::traits::{
     Channel, Inbound, InboundKind, Outbound, OutboundKind, Source, SourceContext,
 };
 use get_hired_core::types::{
-    Contact, Draft, DraftStatus, Id, MessageChannel, Opportunity, OpportunityStage, SafetyLimits,
+    Application, ApplicationStatus, Contact, Draft, DraftStatus, Id, MessageChannel, Opportunity,
+    OpportunityStage, SafetyLimits,
 };
+use get_hired_llm::provider::LlmProvider;
 use get_hired_outreach::{
     DossierResearcher, EmailPayload, EmailSender, FollowupGenerator, HookRegistry, MessageDrafter,
     OpportunityScorer, SelectionCoachHook,
 };
 use get_hired_store::repos::{
-    AuditRepo, ContactRepo, DailyStatsRepo, DossierRepo, DraftRepo, FollowupRepo, OpportunityRepo,
-    PipelineStateRepo, ProfileRepo, SentMessageRepo,
+    AnswerBankRepo, ApplicationRepo, AuditRepo, ContactRepo, DailyStatsRepo, DossierRepo,
+    DraftRepo, FollowupRepo, OpportunityRepo, PipelineStateRepo, ProfileRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
@@ -40,6 +47,7 @@ pub struct RunOptions {
     pub run_score: bool,
     pub run_research: bool,
     pub run_draft: bool,
+    pub run_apply: bool,
     pub run_track: bool,
     pub send_digest: bool,
     pub limit: usize,
@@ -54,6 +62,7 @@ impl Default for RunOptions {
             run_score: true,
             run_research: true,
             run_draft: false,
+            run_apply: false,
             run_track: false,
             send_digest: true,
             limit: 25,
@@ -74,14 +83,18 @@ pub struct PipelineReport {
     pub researched: usize,
     pub drafts_generated: usize,
     pub auto_sent: usize,
+    pub applications_filled: usize,
+    pub applications_submitted: usize,
+    pub captchas_paused: usize,
+    pub questions_asked: usize,
     pub replies_detected: usize,
     pub followups_prepared: usize,
     pub digest_items_sent: usize,
     pub errors: Vec<String>,
 }
 
-/// Orchestrates sources, scoring, dossier synthesis, drafting, approval gate,
-/// Gmail delivery, reply tracking, follow-ups, and Telegram notifications.
+/// Orchestrates discovery, scoring, dossier synthesis, drafting, browser ATS filling,
+/// type-safe approval gates, Gmail delivery, reply tracking, and Telegram notifications.
 pub struct Pipeline {
     db: Database,
     sources: Vec<Arc<dyn Source>>,
@@ -91,6 +104,9 @@ pub struct Pipeline {
     followup_gen: Option<FollowupGenerator>,
     email_sender: Option<Arc<dyn EmailSender>>,
     sender_email: Option<String>,
+    browser_driver: Option<Arc<dyn BrowserDriver>>,
+    apply_llm: Option<Arc<dyn LlmProvider>>,
+    screenshot_dir: String,
     hooks: HookRegistry,
     channel: Option<Arc<dyn Channel>>,
     approval_gate: Arc<RwLock<ApprovalGate>>,
@@ -121,6 +137,9 @@ impl Pipeline {
             followup_gen: None,
             email_sender: None,
             sender_email: None,
+            browser_driver: None,
+            apply_llm: None,
+            screenshot_dir: "screenshots".to_string(),
             hooks,
             channel,
             approval_gate: Arc::new(RwLock::new(ApprovalGate::new(dry_run))),
@@ -156,6 +175,19 @@ impl Pipeline {
         self.safety = safety;
         self.auto_approve_sources = auto_approve_sources.into_iter().collect();
         self.approval_gate = Arc::new(RwLock::new(gate));
+        self
+    }
+
+    /// Attach Goal 4 ATS form-filling & submission capabilities.
+    pub fn with_apply(
+        mut self,
+        browser_driver: Arc<dyn BrowserDriver>,
+        apply_llm: Arc<dyn LlmProvider>,
+        screenshot_dir: impl Into<String>,
+    ) -> Self {
+        self.browser_driver = Some(browser_driver);
+        self.apply_llm = Some(apply_llm);
+        self.screenshot_dir = screenshot_dir.into();
         self
     }
 
@@ -213,6 +245,10 @@ impl Pipeline {
 
         if opts.run_draft {
             self.stage_draft(&profile, opts, &mut report).await;
+        }
+
+        if opts.run_apply {
+            self.stage_apply(&profile, opts, &mut report).await;
         }
 
         if opts.run_track {
@@ -564,7 +600,6 @@ impl Pipeline {
             };
             let opp_id = opp.id.to_string();
 
-            // Skip if already drafted
             if let Ok(existing) = DraftRepo::for_opportunity(self.db.pool(), &opp_id).await {
                 if !existing.is_empty() {
                     continue;
@@ -673,6 +708,552 @@ impl Pipeline {
                 }
             }
         }
+    }
+
+    /// Fill ATS application forms (Greenhouse, Lever, Ashby) for high-scoring/researched
+    /// opportunities, take a filled screenshot, handle CAPTCHAs or missing Answer Bank items,
+    /// and send Telegram approval cards before submitting.
+    async fn stage_apply(
+        &self,
+        profile: &UserProfile,
+        opts: &RunOptions,
+        report: &mut PipelineReport,
+    ) {
+        if self.browser_driver.is_none() || self.apply_llm.is_none() {
+            return;
+        }
+
+        let mut candidates = OpportunityRepo::by_stage_limit(
+            self.db.pool(),
+            OpportunityStage::Researched,
+            opts.limit as i64,
+        )
+        .await
+        .unwrap_or_default();
+
+        // Also allow Scored ATS listings when research hasn't converted them yet
+        if candidates.len() < opts.limit {
+            let scored = OpportunityRepo::by_stage_limit(
+                self.db.pool(),
+                OpportunityStage::Scored,
+                (opts.limit - candidates.len()) as i64,
+            )
+            .await
+            .unwrap_or_default();
+            candidates.extend(scored);
+        }
+
+        for row in candidates {
+            if self.is_paused() {
+                break;
+            }
+            let Ok(opp) = OpportunityRepo::row_to_domain(&row) else {
+                continue;
+            };
+            let opp_id = opp.id.to_string();
+
+            if let Ok(existing) = ApplicationRepo::for_opportunity(self.db.pool(), &opp_id).await {
+                if !existing.is_empty() {
+                    continue;
+                }
+            }
+
+            let Some(ref raw_url) = opp.url else {
+                continue;
+            };
+            if select_adapter(&opp.source, raw_url).is_none() {
+                continue;
+            }
+
+            self.process_single_application(&opp, profile, None, report)
+                .await;
+        }
+    }
+
+    async fn process_single_application(
+        &self,
+        opp: &Opportunity,
+        profile: &UserProfile,
+        existing_app_id: Option<Id>,
+        report: &mut PipelineReport,
+    ) {
+        let (Some(ref driver), Some(ref llm)) = (&self.browser_driver, &self.apply_llm) else {
+            return;
+        };
+        let Some(ref raw_url) = opp.url else {
+            return;
+        };
+        let Some(adapter) = select_adapter(&opp.source, raw_url) else {
+            return;
+        };
+
+        let opp_id = opp.id.to_string();
+        let app_id = existing_app_id.unwrap_or_default();
+        let app_id_str = app_id.to_string();
+        let platform = adapter.platform();
+        let target_url = apply_form_url(&platform, raw_url);
+
+        let snapshot = match driver
+            .open_and_snapshot(&target_url, &self.screenshot_dir, &app_id_str)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("Browser open failed ({}): {}", opp.company, e));
+                return;
+            }
+        };
+
+        let mut app = Application {
+            id: app_id,
+            opportunity_id: opp.id,
+            platform: platform.clone(),
+            status: ApplicationStatus::Filling,
+            form_data: None,
+            screenshot_path: snapshot.screenshot_path.clone(),
+            submitted_at: None,
+            created_at: Utc::now(),
+        };
+
+        if snapshot.captcha_detected {
+            let _ = ApplicationRepo::save(self.db.pool(), &app).await;
+            let _ = AuditRepo::log(
+                self.db.pool(),
+                "captcha_detected",
+                Some(&opp_id),
+                Some(&serde_json::json!({"application_id": app_id_str, "url": target_url})),
+            )
+            .await;
+            report.captchas_paused += 1;
+            if let Some(ref ch) = self.channel {
+                let _ = ch
+                    .send(format_captcha_alert(
+                        &app,
+                        opp,
+                        snapshot.screenshot_path.as_deref(),
+                    ))
+                    .await;
+            }
+            return;
+        }
+
+        let saved_answers = AnswerBankRepo::all(self.db.pool())
+            .await
+            .unwrap_or_default();
+        let dossier = DossierRepo::get_by_opportunity(self.db.pool(), &opp_id)
+            .await
+            .ok()
+            .flatten();
+
+        let plan = match adapter
+            .prepare_fill_plan(
+                &snapshot,
+                profile,
+                &saved_answers,
+                dossier.as_ref(),
+                opp,
+                llm.as_ref(),
+            )
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("ATS plan failed ({}): {}", opp.company, e));
+                return;
+            }
+        };
+
+        // Ask once on Telegram for any missing sensitive/unknown required question
+        if let Some(first_q) = plan.missing_questions.first() {
+            app.form_data = Some(serde_json::json!({
+                "__pending_question": first_q.question,
+                "__is_sensitive": first_q.is_sensitive,
+                "filled_preview": plan.form_data,
+            }));
+            let _ = ApplicationRepo::save(self.db.pool(), &app).await;
+            let _ = AuditRepo::log(
+                self.db.pool(),
+                "question_asked",
+                Some(&opp_id),
+                Some(&serde_json::json!({
+                    "application_id": app_id_str,
+                    "question": first_q.question,
+                    "is_sensitive": first_q.is_sensitive,
+                })),
+            )
+            .await;
+            report.questions_asked += 1;
+
+            if let Some(ref ch) = self.channel {
+                let _ = ch
+                    .send(format_question_prompt(
+                        &app,
+                        opp,
+                        &first_q.question,
+                        &first_q.options,
+                        first_q.is_sensitive,
+                    ))
+                    .await;
+            }
+            return;
+        }
+
+        // Fill the form and capture filled-form screenshot
+        let outcome = match driver
+            .fill_form(&plan.actions, &self.screenshot_dir, &app_id_str)
+            .await
+        {
+            Ok(o) => o,
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("Browser fill failed ({}): {}", opp.company, e));
+                return;
+            }
+        };
+
+        app.screenshot_path = outcome.screenshot_path.clone();
+
+        if outcome.captcha_detected {
+            let _ = ApplicationRepo::save(self.db.pool(), &app).await;
+            let _ = AuditRepo::log(
+                self.db.pool(),
+                "captcha_detected",
+                Some(&opp_id),
+                Some(&serde_json::json!({"application_id": app_id_str})),
+            )
+            .await;
+            report.captchas_paused += 1;
+            if let Some(ref ch) = self.channel {
+                let _ = ch
+                    .send(format_captcha_alert(
+                        &app,
+                        opp,
+                        outcome.screenshot_path.as_deref(),
+                    ))
+                    .await;
+            }
+            return;
+        }
+
+        let mut form_meta = match plan.form_data {
+            serde_json::Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        form_meta.insert(
+            "__submit_selector".to_string(),
+            serde_json::Value::String(plan.submit_selector.clone()),
+        );
+        form_meta.insert(
+            "__apply_url".to_string(),
+            serde_json::Value::String(target_url),
+        );
+        app.form_data = Some(serde_json::Value::Object(form_meta));
+        app.status = ApplicationStatus::PendingApproval;
+
+        if let Err(e) = ApplicationRepo::save(self.db.pool(), &app).await {
+            report.errors.push(format!("Save app error: {}", e));
+            return;
+        }
+        let _ = OpportunityRepo::update_stage(
+            self.db.pool(),
+            &opp_id,
+            OpportunityStage::PendingApproval,
+        )
+        .await;
+        let _ = PipelineStateRepo::mark_clean(
+            self.db.pool(),
+            &opp_id,
+            OpportunityStage::PendingApproval.as_str(),
+        )
+        .await;
+        let _ = AuditRepo::log(
+            self.db.pool(),
+            "application_filled",
+            Some(&opp_id),
+            Some(&serde_json::json!({
+                "application_id": app_id_str,
+                "platform": platform.as_str(),
+                "filled_count": outcome.filled_count,
+                "screenshot_path": app.screenshot_path,
+            })),
+        )
+        .await;
+        report.applications_filled += 1;
+
+        let ev = PipelineEvent::new(EventKind::ApplicationStarted)
+            .with_opportunity(opp.id)
+            .with_data(serde_json::json!({
+                "title": opp.title,
+                "company": opp.company,
+                "source": platform.as_str(),
+                "application_id": app_id_str,
+            }));
+        let coach_tips = self.dispatch_coach_tips(&ev).unwrap_or_default();
+
+        let src_key = platform.as_str();
+        if self.auto_approve_sources.contains(&src_key) && !self.dry_run {
+            match self
+                .execute_approved_application(
+                    &app,
+                    opp,
+                    ApprovalDecision::AutoOptIn { source: src_key },
+                )
+                .await
+            {
+                Ok(()) => report.applications_submitted += 1,
+                Err(e) => report.errors.push(format!("Auto-submit error: {}", e)),
+            }
+        } else if let Some(ref ch) = self.channel {
+            let card = format_application_approval_card(&app, opp, &coach_tips, self.dry_run);
+            if let Err(e) = ch.send(card).await {
+                report
+                    .errors
+                    .push(format!("Send application card error: {}", e));
+            }
+        }
+    }
+
+    /// Approve a pending ATS application via [`ApprovalGate`] and submit through [`submit_application`].
+    pub async fn approve_application(
+        &self,
+        app_id: &str,
+        approver: &str,
+        channel_name: &str,
+    ) -> anyhow::Result<String> {
+        let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        if matches!(
+            app.status,
+            ApplicationStatus::Submitted | ApplicationStatus::Skipped
+        ) {
+            return Ok(format!(
+                "Application {} is already in status {:?}",
+                app_id, app.status
+            ));
+        }
+
+        let opp_row =
+            OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string()).await?;
+        let opp = OpportunityRepo::row_to_domain(&opp_row)?;
+
+        self.execute_approved_application(
+            &app,
+            &opp,
+            ApprovalDecision::Human {
+                approver: approver.to_string(),
+                channel: channel_name.to_string(),
+            },
+        )
+        .await?;
+
+        Ok(format!(
+            "Submitted {:?} application for {} at {}",
+            app.platform, opp.title, opp.company
+        ))
+    }
+
+    async fn execute_approved_application(
+        &self,
+        app: &Application,
+        opp: &Opportunity,
+        decision: ApprovalDecision,
+    ) -> anyhow::Result<()> {
+        let driver = self.browser_driver.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("No BrowserDriver configured (configure Playwright sidecar or use --faux)")
+        })?;
+
+        if !self.dry_run {
+            let submitted_today =
+                DailyStatsRepo::get_today(self.db.pool(), "applications_submitted").await?;
+            if submitted_today >= self.safety.daily_application_cap as i64 {
+                anyhow::bail!(
+                    "Daily application cap ({}) reached; try again tomorrow",
+                    self.safety.daily_application_cap
+                );
+            }
+        }
+
+        let submit_selector = app
+            .form_data
+            .as_ref()
+            .and_then(|v| v.get("__submit_selector"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("button[type=\"submit\"]")
+            .to_string();
+
+        let url = app
+            .form_data
+            .as_ref()
+            .and_then(|v| v.get("__apply_url"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| opp.url.clone())
+            .unwrap_or_default();
+
+        let req = SubmitRequest {
+            application_id: app.id,
+            opportunity_id: opp.id,
+            company: opp.company.clone(),
+            title: opp.title.clone(),
+            url,
+            submit_selector,
+            screenshot_dir: self.screenshot_dir.clone(),
+        };
+
+        let approved = self.approval_gate.read().await.mint(req, decision)?;
+        let outcome = submit_application(driver.as_ref(), approved).await?;
+
+        let app_id_str = app.id.to_string();
+        let opp_id_str = opp.id.to_string();
+
+        if outcome.captcha_detected {
+            let _ = AuditRepo::log(
+                self.db.pool(),
+                "captcha_detected",
+                Some(&opp_id_str),
+                Some(&serde_json::json!({"application_id": app_id_str})),
+            )
+            .await;
+            if let Some(ref ch) = self.channel {
+                let _ = ch
+                    .send(format_captcha_alert(
+                        app,
+                        opp,
+                        outcome.screenshot_path.as_deref(),
+                    ))
+                    .await;
+            }
+            anyhow::bail!("CAPTCHA detected on submit; paused for human completion");
+        }
+
+        let now = Utc::now().to_rfc3339();
+        ApplicationRepo::update_status(
+            self.db.pool(),
+            &app_id_str,
+            ApplicationStatus::Submitted,
+            Some(&now),
+        )
+        .await?;
+        OpportunityRepo::update_stage(self.db.pool(), &opp_id_str, OpportunityStage::Completed)
+            .await?;
+        let _ = PipelineStateRepo::mark_clean(
+            self.db.pool(),
+            &opp_id_str,
+            OpportunityStage::Completed.as_str(),
+        )
+        .await;
+
+        let metric = if self.dry_run {
+            "applications_dry_run"
+        } else {
+            "applications_submitted"
+        };
+        DailyStatsRepo::increment_today(self.db.pool(), metric, 1).await?;
+
+        let _ = AuditRepo::log(
+            self.db.pool(),
+            "application_submitted",
+            Some(&opp_id_str),
+            Some(&serde_json::json!({
+                "application_id": app_id_str,
+                "platform": app.platform.as_str(),
+                "dry_run": self.dry_run,
+            })),
+        )
+        .await;
+
+        Ok(())
+    }
+
+    /// Skip an application and mark its opportunity skipped.
+    pub async fn skip_application(&self, app_id: &str) -> anyhow::Result<()> {
+        let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        ApplicationRepo::update_status(
+            self.db.pool(),
+            app_id,
+            ApplicationStatus::Skipped,
+            None,
+        )
+        .await?;
+        OpportunityRepo::update_stage(
+            self.db.pool(),
+            &app.opportunity_id.to_string(),
+            OpportunityStage::Skipped,
+        )
+        .await?;
+        let _ = AuditRepo::log(
+            self.db.pool(),
+            "application_skipped",
+            Some(&app.opportunity_id.to_string()),
+            Some(&serde_json::json!({"application_id": app_id})),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Mark a CAPTCHA-paused application as manually submitted by the user.
+    pub async fn mark_application_completed(&self, app_id: &str) -> anyhow::Result<()> {
+        let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        let now = Utc::now().to_rfc3339();
+        ApplicationRepo::update_status(
+            self.db.pool(),
+            app_id,
+            ApplicationStatus::Submitted,
+            Some(&now),
+        )
+        .await?;
+        OpportunityRepo::update_stage(
+            self.db.pool(),
+            &app.opportunity_id.to_string(),
+            OpportunityStage::Completed,
+        )
+        .await?;
+        let _ = AuditRepo::log(
+            self.db.pool(),
+            "application_manual_completed",
+            Some(&app.opportunity_id.to_string()),
+            Some(&serde_json::json!({"application_id": app_id})),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Save a Telegram user's one-time Answer Bank response and immediately resume filling the paused application.
+    pub async fn answer_and_resume_application(
+        &self,
+        app_id: &str,
+        question_pattern: &str,
+        answer: &str,
+        is_sensitive: bool,
+    ) -> anyhow::Result<()> {
+        AnswerBankRepo::upsert(
+            self.db.pool(),
+            &Id::new().to_string(),
+            question_pattern,
+            answer,
+            is_sensitive,
+        )
+        .await?;
+
+        let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        let opp_row =
+            OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string()).await?;
+        let opp = OpportunityRepo::row_to_domain(&opp_row)?;
+        let profile = ProfileRepo::load(self.db.pool())
+            .await?
+            .unwrap_or_else(|| UserProfile::new("Candidate", "candidate@example.com"));
+
+        let mut report = PipelineReport::default();
+        self.process_single_application(&opp, &profile, Some(app.id), &mut report)
+            .await;
+        if !report.errors.is_empty() {
+            anyhow::bail!("Resume application errors: {}", report.errors.join("; "));
+        }
+        Ok(())
     }
 
     /// Check Gmail threads for replies and prepare due follow-ups (max 2, ~5 days apart).
@@ -1034,7 +1615,6 @@ impl Pipeline {
                 anyhow::anyhow!("Contact '{}' has no email address", contact.name)
             })?;
 
-            // Look for an existing thread if this draft is a follow-up
             let is_followup = draft
                 .hook
                 .as_deref()
@@ -1050,7 +1630,6 @@ impl Pipeline {
                 None
             };
 
-            // Enforce no repeat cold contact to the same person
             if existing_thread.is_none()
                 && SentMessageRepo::has_contacted(self.db.pool(), &contact_id_str, to_email)
                     .await?
@@ -1062,7 +1641,6 @@ impl Pipeline {
                 );
             }
 
-            // Enforce daily email cap
             if !self.dry_run {
                 let sent_today =
                     DailyStatsRepo::get_today(self.db.pool(), "emails_sent").await?;
@@ -1089,7 +1667,6 @@ impl Pipeline {
                 thread_id: existing_thread.clone(),
             };
 
-            // Mint Approved<EmailPayload> via ApprovalGate (respects /pause kill switch)
             let approved = self.approval_gate.read().await.mint(payload, decision)?;
             let receipt = sender.send_email(approved).await?;
 
@@ -1114,7 +1691,6 @@ impl Pipeline {
             };
             DailyStatsRepo::increment_today(self.db.pool(), stat_metric, 1).await?;
 
-            // Schedule follow-up if under max_followups
             let next_fu_num = if is_followup {
                 draft
                     .hook
@@ -1163,7 +1739,6 @@ impl Pipeline {
                 .await;
             }
         } else {
-            // Copy-paste DM channels (LinkedIn / X): verify gate isn't paused and mark Sent
             let _approved = self.approval_gate.read().await.mint((), decision)?;
         }
 
@@ -1258,7 +1833,7 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Handle inbound control and approval messages arriving from Telegram or TUI.
+    /// Handle inbound control, approval, edit, and Answer Bank replies from Telegram or TUI.
     pub async fn handle_inbound(&self, inbound: Inbound) {
         match inbound.kind {
             InboundKind::Pause => {
@@ -1274,10 +1849,23 @@ impl Pipeline {
             }
             InboundKind::Approve => {
                 if let Some(raw) = inbound.data.as_deref() {
-                    let draft_id = raw.strip_prefix("approve:").unwrap_or(raw).trim();
-                    match self.approve_draft(draft_id, &inbound.from, "telegram").await {
-                        Ok(msg) => self.reply_status(&msg).await,
-                        Err(e) => self.reply_status(&format!("Approve failed: {}", e)).await,
+                    if let Some(app_id) = raw.strip_prefix("approve_app:") {
+                        match self
+                            .approve_application(app_id.trim(), &inbound.from, "telegram")
+                            .await
+                        {
+                            Ok(msg) => self.reply_status(&msg).await,
+                            Err(e) => {
+                                self.reply_status(&format!("Application approve failed: {}", e))
+                                    .await
+                            }
+                        }
+                    } else {
+                        let draft_id = raw.strip_prefix("approve:").unwrap_or(raw).trim();
+                        match self.approve_draft(draft_id, &inbound.from, "telegram").await {
+                            Ok(msg) => self.reply_status(&msg).await,
+                            Err(e) => self.reply_status(&format!("Approve failed: {}", e)).await,
+                        }
                     }
                 }
             }
@@ -1293,10 +1881,57 @@ impl Pipeline {
             }
             InboundKind::Skip => {
                 if let Some(raw) = inbound.data.as_deref() {
-                    let draft_id = raw.strip_prefix("skip:").unwrap_or(raw).trim();
-                    match self.skip_draft(draft_id).await {
-                        Ok(()) => self.reply_status("Draft skipped.").await,
-                        Err(e) => self.reply_status(&format!("Skip failed: {}", e)).await,
+                    if let Some(app_id) = raw.strip_prefix("skip_app:") {
+                        match self.skip_application(app_id.trim()).await {
+                            Ok(()) => self.reply_status("Application skipped.").await,
+                            Err(e) => {
+                                self.reply_status(&format!("Skip application failed: {}", e))
+                                    .await
+                            }
+                        }
+                    } else {
+                        let draft_id = raw.strip_prefix("skip:").unwrap_or(raw).trim();
+                        match self.skip_draft(draft_id).await {
+                            Ok(()) => self.reply_status("Draft skipped.").await,
+                            Err(e) => self.reply_status(&format!("Skip failed: {}", e)).await,
+                        }
+                    }
+                }
+            }
+            InboundKind::Command(ref cmd) if cmd == "answer" => {
+                if let Some(raw) = inbound.data.as_deref() {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+                        if let (Some(app_id), Some(q), Some(ans)) = (
+                            v.get("app_id").and_then(|x| x.as_str()),
+                            v.get("question_pattern").and_then(|x| x.as_str()),
+                            v.get("answer").and_then(|x| x.as_str()),
+                        ) {
+                            let sens = v
+                                .get("is_sensitive")
+                                .and_then(|x| x.as_bool())
+                                .unwrap_or(false);
+                            match self
+                                .answer_and_resume_application(app_id, q, ans, sens)
+                                .await
+                            {
+                                Ok(()) => {
+                                    self.reply_status("Saved answer to Answer Bank & resumed application.")
+                                        .await
+                                }
+                                Err(e) => {
+                                    self.reply_status(&format!("Answer resume error: {}", e))
+                                        .await
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            InboundKind::Command(ref cmd) if cmd.starts_with("complete_app:") => {
+                if let Some(app_id) = cmd.strip_prefix("complete_app:") {
+                    match self.mark_application_completed(app_id.trim()).await {
+                        Ok(()) => self.reply_status("Application marked as submitted.").await,
+                        Err(e) => self.reply_status(&format!("Complete failed: {}", e)).await,
                     }
                 }
             }
@@ -1336,6 +1971,7 @@ impl Pipeline {
                     run_score: false,
                     run_research: false,
                     run_draft: false,
+                    run_apply: false,
                     run_track: false,
                     send_digest: true,
                     ..Default::default()
@@ -1347,6 +1983,7 @@ impl Pipeline {
             InboundKind::Command(ref cmd) if cmd == "run" => {
                 let opts = RunOptions {
                     run_draft: self.drafter.is_some(),
+                    run_apply: self.browser_driver.is_some(),
                     run_track: self.email_sender.is_some(),
                     ..Default::default()
                 };
@@ -1390,7 +2027,6 @@ async fn select_contact_and_channel(
     db: &Database,
     contacts: &[Contact],
 ) -> Option<(Contact, MessageChannel)> {
-    // Prefer email contacts we haven't contacted before
     for c in contacts {
         if let Some(ref email) = c.email {
             if !email.trim().is_empty()
@@ -1402,7 +2038,6 @@ async fn select_contact_and_channel(
             }
         }
     }
-    // Fall back to copy-paste DM contacts (LinkedIn / X)
     for c in contacts {
         if c.linkedin.as_deref().is_some_and(|s| !s.trim().is_empty()) {
             return Some((c.clone(), MessageChannel::LinkedIn));
@@ -1468,8 +2103,10 @@ async fn record_retry_failure(db: &Database, opp_id: &str, stage: &str, err: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use get_hired_apply::{FormFieldSnapshot, MockBrowserDriver};
     use get_hired_channels::MockChannel;
     use get_hired_core::profile::Project;
+    use get_hired_core::types::SourceKind;
     use get_hired_llm::faux::FauxProvider;
     use get_hired_outreach::MockEmailSender;
     use get_hired_sources::FauxSource;
@@ -1597,9 +2234,6 @@ mod tests {
         ProfileRepo::save(db.pool(), &profile).await.unwrap();
 
         let llm = Arc::new(FauxProvider::new());
-        // Queue: 3 scores + 2 dossiers + 1 email draft + 1 verifier pass
-        // Note: HyperionDB has no email/linkedin/twitter contact in FauxSource,
-        // while PulseStream has Elena Vance (elena@pulsestream.example).
         llm.queue_responses(vec![
             serde_json::json!({"score": 0.93, "reasons": ["Rust"]}).to_string(),
             serde_json::json!({"score": 0.88, "reasons": ["Distributed Rust"]}).to_string(),
@@ -1638,7 +2272,7 @@ mod tests {
             DossierResearcher::offline(llm.clone()).unwrap(),
             Pipeline::default_hooks(Some(profile.clone())),
             Some(mock_ch.clone()),
-            false, // live mode to exercise MockEmailSender
+            false,
         )
         .with_outreach(
             MessageDrafter::new(llm.clone()),
@@ -1662,7 +2296,6 @@ mod tests {
         let report = pipeline.run_once(&opts).await.unwrap();
         assert_eq!(report.drafts_generated, 1);
 
-        // Approval card sent to Telegram mock channel
         let cards = mock_ch.sent_messages();
         assert_eq!(cards.len(), 1);
         assert!(cards[0].text.contains("Elena Vance"));
@@ -1671,7 +2304,6 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // Approve via Telegram inbound callback
         pipeline
             .handle_inbound(Inbound {
                 kind: InboundKind::Approve,
@@ -1683,18 +2315,17 @@ mod tests {
         assert_eq!(mock_email.sent_emails().len(), 1);
         assert_eq!(mock_email.sent_emails()[0].to, "elena@pulsestream.example");
 
-        // Verify follow-up #1 was scheduled
         let followups = FollowupRepo::recent(db.pool(), 10).await.unwrap();
         assert_eq!(followups.len(), 1);
         assert_eq!(followups[0].status, "scheduled");
 
-        // Simulate founder reply on mock-thread-1
         mock_email.simulate_reply("mock-thread-1", "Hi Ada, let's chat Thursday!");
         let track_opts = RunOptions {
             run_discover: false,
             run_score: false,
             run_research: false,
             run_draft: false,
+            run_apply: false,
             run_track: true,
             send_digest: true,
             ..Default::default()
@@ -1702,7 +2333,6 @@ mod tests {
         let track_report = pipeline.run_once(&track_opts).await.unwrap();
         assert_eq!(track_report.replies_detected, 1);
 
-        // Follow-up should now be cancelled and reply surfaced in digest
         let followups_after = FollowupRepo::recent(db.pool(), 10).await.unwrap();
         assert_eq!(followups_after[0].status, "cancelled");
         assert!(mock_ch
@@ -1710,6 +2340,132 @@ mod tests {
             .iter()
             .any(|m| m.text.contains("Reply Detected!")));
 
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn test_goal4_apply_question_answer_bank_screenshot_and_gated_submit() {
+        let db = Database::in_memory().await.unwrap();
+        let shot_dir = std::env::temp_dir().join(format!("gh_shots_{}", Id::new()));
+
+        let mut profile = UserProfile::new("Ada Lovelace", "ada@example.com");
+        profile.skills = vec!["Rust".to_string()];
+        profile.linkedin = Some("https://linkedin.com/in/ada".to_string());
+        profile.build_evidence_bank();
+        ProfileRepo::save(db.pool(), &profile).await.unwrap();
+
+        let mut gh_opp = Opportunity::new("Rust Systems Engineer", "Stripe", SourceKind::Greenhouse);
+        gh_opp.url = Some("https://boards.greenhouse.io/stripe/jobs/999".to_string());
+        gh_opp.stage = OpportunityStage::Researched;
+        gh_opp.score = Some(0.95);
+        OpportunityRepo::insert(db.pool(), &gh_opp).await.unwrap();
+
+        let mock_driver = Arc::new(MockBrowserDriver::new());
+        // Snapshot includes a sensitive question ("work authorization")
+        let mut snap = MockBrowserDriver::default_snapshot_for_url(gh_opp.url.as_deref().unwrap());
+        snap.fields.push(FormFieldSnapshot {
+            selector: "#work_auth".to_string(),
+            label: "Are you authorized to work in the US?".to_string(),
+            name: Some("work_auth".to_string()),
+            field_type: "select".to_string(),
+            required: true,
+            options: vec!["Yes".to_string(), "No".to_string()],
+            current_value: None,
+        });
+        mock_driver.queue_snapshot(snap.clone());
+        mock_driver.queue_snapshot(snap);
+
+        let llm = Arc::new(FauxProvider::new());
+        let mock_ch = Arc::new(MockChannel::new());
+        let mock_email = Arc::new(MockEmailSender::new());
+
+        let pipeline = Pipeline::new(
+            db.clone(),
+            vec![],
+            OpportunityScorer::new(llm.clone()),
+            DossierResearcher::offline(llm.clone()).unwrap(),
+            Pipeline::default_hooks(Some(profile)),
+            Some(mock_ch.clone()),
+            false,
+        )
+        .with_outreach(
+            MessageDrafter::new(llm.clone()),
+            FollowupGenerator::new(llm.clone()),
+            mock_email,
+            Some("ada@example.com".to_string()),
+            SafetyLimits {
+                dry_run: false,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .with_apply(mock_driver.clone(), llm, shot_dir.to_string_lossy().to_string());
+
+        let opts = RunOptions {
+            run_discover: false,
+            run_score: false,
+            run_research: false,
+            run_draft: false,
+            run_apply: true,
+            run_track: false,
+            send_digest: false,
+            ..Default::default()
+        };
+
+        // Pass 1: sensitive question missing -> pauses and asks on Telegram
+        let r1 = pipeline.run_once(&opts).await.unwrap();
+        assert_eq!(r1.questions_asked, 1);
+        assert_eq!(r1.applications_filled, 0);
+
+        let msgs1 = mock_ch.sent_messages();
+        let app_id = msgs1[0].metadata.as_ref().unwrap()["pending_question_app_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // User answers once on Telegram -> saved to answer_bank -> auto-resumes filling & sends screenshot approval card!
+        pipeline
+            .handle_inbound(Inbound {
+                kind: InboundKind::Command("answer".to_string()),
+                data: Some(
+                    serde_json::json!({
+                        "app_id": app_id,
+                        "question_pattern": "Are you authorized to work in the US?",
+                        "answer": "Yes",
+                        "is_sensitive": true,
+                    })
+                    .to_string(),
+                ),
+                from: "telegram:1".to_string(),
+            })
+            .await;
+
+        assert_eq!(AnswerBankRepo::all(db.pool()).await.unwrap().len(), 1);
+        let filled_app = ApplicationRepo::get_by_id(db.pool(), &app_id).await.unwrap();
+        assert_eq!(filled_app.status, ApplicationStatus::PendingApproval);
+        let shot = filled_app.screenshot_path.as_deref().unwrap();
+        assert!(std::path::Path::new(shot).exists());
+
+        // Nothing submitted yet before explicit approval!
+        assert!(mock_driver.submitted_selectors().is_empty());
+
+        // User taps "Approve & Submit" on Telegram -> submits via ApprovalGate
+        pipeline
+            .handle_inbound(Inbound {
+                kind: InboundKind::Approve,
+                data: Some(format!("approve_app:{}", app_id)),
+                from: "telegram:1".to_string(),
+            })
+            .await;
+
+        assert_eq!(
+            mock_driver.submitted_selectors(),
+            vec!["#submit_app".to_string()]
+        );
+        let final_app = ApplicationRepo::get_by_id(db.pool(), &app_id).await.unwrap();
+        assert_eq!(final_app.status, ApplicationStatus::Submitted);
+
+        let _ = std::fs::remove_dir_all(shot_dir);
         db.close().await;
     }
 }

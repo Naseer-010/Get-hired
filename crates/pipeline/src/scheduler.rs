@@ -55,6 +55,7 @@ pub async fn start_scheduler(
                 run_score: true,
                 run_research: true,
                 run_draft: true,
+                run_apply: true,
                 run_track: false,
                 send_digest: false,
                 limit: max_per_source,

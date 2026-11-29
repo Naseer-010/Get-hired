@@ -8,6 +8,7 @@ get-hired-core = { workspace = true }
 get-hired-llm = { workspace = true }
 get-hired-store = { workspace = true }
 get-hired-outreach = { workspace = true }
+get-hired-apply = { workspace = true }
 get-hired-channels = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
