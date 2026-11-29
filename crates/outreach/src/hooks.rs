@@ -30,7 +30,10 @@ impl SelectionCoachHook {
 
 impl Hook for SelectionCoachHook {
     fn on(&self, event: &PipelineEvent) -> HookAction {
-        if !matches!(event.kind, EventKind::OpportunityScored) {
+        if !matches!(
+            event.kind,
+            EventKind::OpportunityScored | EventKind::DraftGenerated
+        ) {
             return HookAction::Continue;
         }
 
