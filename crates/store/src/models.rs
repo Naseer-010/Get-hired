@@ -143,4 +143,17 @@ pub struct SentMessageRow {
     pub sent_at: String,
 }
 
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct ApplicationRow {
+    pub id: String,
+    pub opportunity_id: String,
+    pub platform: String,
+    pub status: String,
+    pub form_data: Option<String>,
+    pub screenshot_path: Option<String>,
+    pub submitted_at: Option<String>,
+    pub created_at: String,
+}
+
+
 

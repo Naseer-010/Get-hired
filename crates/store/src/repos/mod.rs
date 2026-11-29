@@ -1,4 +1,5 @@
 pub mod answer_bank_repo;
+pub mod application_repo;
 pub mod audit_repo;
 pub mod contact_repo;
 pub mod dossier_repo;
@@ -12,6 +13,7 @@ pub mod sent_message_repo;
 pub mod stats_repo;
 
 pub use answer_bank_repo::AnswerBankRepo;
+pub use application_repo::ApplicationRepo;
 pub use audit_repo::AuditRepo;
 pub use contact_repo::ContactRepo;
 pub use dossier_repo::DossierRepo;
