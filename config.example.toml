@@ -1,0 +1,207 @@
+# get-hired configuration
+# Copy this file to ~/.config/get-hired/config.toml
+# or specify with: get-hired --config path/to/config.toml
+#
+# Environment variables override file values:
+#   GET_HIRED__SCORING_LLM__API_KEY=sk-...
+#   GET_HIRED__TELEGRAM__BOT_TOKEN=123:ABC
+
+# --- General ---
+# Path to SQLite database (default: "$XDG_DATA_HOME/get-hired/get-hired.db" or "~/.local/share/get-hired/get-hired.db")
+# database_path = "~/.local/share/get-hired/get-hired.db"
+
+# Log level: trace, debug, info, warn, error (default: "info")
+log_level = "info"
+
+# Dry-run mode: true = no real emails/applications sent (safe testing; default: true)
+# IMPORTANT: Keep true until you're ready for live outreach
+dry_run = true
+
+# Data directory for artifacts like screenshots and exports (default: "$XDG_DATA_HOME/get-hired" or "~/.local/share/get-hired")
+# data_dir = "~/.local/share/get-hired"
+
+# Optional explicit path to your candidate profile file (JSON/TOML/MD; default: unset, uses <data_dir>/profile.json)
+# profile_path = "~/.local/share/get-hired/profile.json"
+
+# Sources opted into automatic approval without human click when dry_run = false (use with caution; default: [])
+auto_approve_sources = []
+
+# --- LLM Configuration ---
+# Supported providers: openai, openrouter, anthropic, gemini, ollama, openai-compatible, faux
+# Provider API key env vars: OPENAI_API_KEY, OPENROUTER_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY
+
+# Cheap/fast model used for opportunity scoring, filtering, and classification
+[scoring_llm]
+# LLM provider name (default: "openai")
+provider = "openai"
+# API key for this provider; leave unset to read from provider env var (default: unset)
+api_key = "sk-your-scoring-key-here"
+# Custom API base URL for OpenAI-compatible endpoints such as OpenRouter or Ollama (default: unset)
+# base_url = "https://api.openai.com/v1"
+# Model identifier (default: "gpt-4o-mini")
+model = "gpt-4o-mini"
+# Maximum tokens generated per completion (default: 1024)
+max_tokens = 1024
+# Sampling temperature; lower values give more deterministic scoring (default: 0.3)
+temperature = 0.3
+# LLM role for this config block: "scoring", "drafting", or "embedding" (default: "scoring")
+# role = "scoring"
+
+# Strong model used for drafting outreach messages and synthesizing research
+[drafting_llm]
+# LLM provider name (default: "openai")
+provider = "openai"
+# API key for this provider; leave unset to read from provider env var (default: unset)
+api_key = "sk-your-drafting-key-here"
+# Custom API base URL for OpenAI-compatible endpoints (default: unset)
+# base_url = "https://api.openai.com/v1"
+# Model identifier (default: "gpt-4o")
+model = "gpt-4o"
+# Maximum tokens generated per completion (default: 2048)
+max_tokens = 2048
+# Sampling temperature (default: 0.7)
+temperature = 0.7
+# LLM role for this config block (default: "drafting")
+# role = "drafting"
+
+# Embedding model used for vector similarity / evidence search
+[embedding_llm]
+# LLM provider name (default: "openai")
+provider = "openai"
+# API key for this provider; leave unset to read from provider env var (default: unset)
+api_key = "sk-your-embedding-key-here"
+# Custom API base URL for OpenAI-compatible endpoints (default: unset)
+# base_url = "https://api.openai.com/v1"
+# Embedding model identifier (default: "text-embedding-3-small")
+model = "text-embedding-3-small"
+# Max tokens setting, unused for embeddings (default: 0)
+max_tokens = 0
+# Sampling temperature, unused for embeddings (default: 0.0)
+temperature = 0.0
+# LLM role for this config block (default: "embedding")
+# role = "embedding"
+
+# --- Telegram ---
+[telegram]
+# Enable Telegram notifications and approval bot (default: false)
+enabled = false
+# Bot token obtained from @BotFather (default: unset)
+bot_token = "123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
+# Telegram user or group chat ID to receive messages (default: unset)
+# chat_id = 123456789
+
+# --- Gmail OAuth2 ---
+[gmail]
+# Enable Gmail outreach and reply tracking (default: false)
+enabled = false
+# Google OAuth2 client ID (default: unset)
+# client_id = "your-client-id.apps.googleusercontent.com"
+# Google OAuth2 client secret (default: unset)
+# client_secret = "GOCSPX-your-secret"
+# Gmail address used as the sender (default: unset)
+# sender_email = "you@gmail.com"
+# Local callback port used during `get-hired gmail auth` (default: 8765)
+redirect_port = 8765
+# OAuth2 refresh token; auto-populated after `get-hired gmail auth` (default: unset)
+# refresh_token = ""
+
+# --- Discovery Sources ---
+[sources]
+# Enable Y Combinator Work at a Startup discovery (default: true)
+yc_enabled = true
+# Filter YC companies by batch codes, e.g. ["W25", "S24"]; empty = all batches (default: [])
+yc_batches = []
+# Enable Hacker News "Who is Hiring?" discovery (default: true)
+hn_enabled = true
+# Greenhouse job board slugs to poll, e.g. ["stripe", "figma"] (default: [])
+greenhouse_boards = []
+# Lever company slugs to poll, e.g. ["databricks"] (default: [])
+lever_companies = []
+# Ashby job board slugs to poll, e.g. ["ramp"] (default: [])
+ashby_boards = []
+# Workable account subdomains to poll, e.g. ["notion"] (default: [])
+workable_accounts = []
+# RSS/Atom funding or job feed URLs to poll, e.g. ["https://example.com/jobs.rss"] (default: [])
+rss_feeds = []
+# Optional keyword filters across sources, e.g. ["rust", "backend", "systems"] (default: [])
+keywords = []
+
+# --- Cron Schedule (6-field seconds-first cron) ---
+[schedule]
+# Cron expression for discovery + scoring + research + drafting runs (default: "0 0 */6 * * *" = every 6 hours)
+discover_cron = "0 0 */6 * * *"
+# Cron expression for reply checking and follow-up preparation (default: "0 0 * * * *" = every hour)
+track_cron = "0 0 * * * *"
+# Cron expression for daily Telegram digest delivery (default: "0 0 9 * * *" = daily at 09:00 UTC)
+digest_cron = "0 0 9 * * *"
+# Maximum opportunities fetched per source on scheduled runs (default: 30)
+max_per_source = 30
+# Maximum opportunities included in each daily digest (default: 10)
+digest_limit = 10
+
+# --- Safety Limits ---
+[safety]
+# Maximum outbound emails allowed per day (default: 15)
+daily_email_cap = 15
+# Maximum ATS applications allowed per day (default: 10)
+daily_application_cap = 10
+# Minimum score (0.0-1.0) required to proceed past the scoring stage (default: 0.7)
+min_score_threshold = 0.7
+# Maximum number of follow-up emails per outreach thread (default: 2)
+max_followups = 2
+# Minimum days to wait between follow-ups (default: 5)
+followup_interval_days = 5
+# Safety-layer dry-run flag; mirrors top-level dry_run (default: true)
+dry_run = true
+# If true, skip the manual approval gate for applications (default: false)
+auto_submit = false
+
+# --- Scoring Rubric Weights ---
+[scoring]
+# Weight for candidate skills match (default: 0.30)
+skills_weight = 0.30
+# Weight for company funding stage match (default: 0.15)
+stage_weight = 0.15
+# Weight for target role match (default: 0.25)
+role_weight = 0.25
+# Weight for location/remote preference match (default: 0.15)
+location_weight = 0.15
+# Weight for domain/interest alignment (default: 0.15)
+interest_weight = 0.15
+# Target role titles, e.g. ["Backend Engineer", "Systems Engineer"] (default: [])
+preferred_roles = []
+# Preferred work locations, e.g. ["Remote", "San Francisco"] (default: [])
+preferred_locations = []
+# Preferred company stages, e.g. ["Series A", "Seed"] (default: [])
+preferred_stages = []
+# Must-have skills for scoring, e.g. ["Rust", "Go"] (default: [])
+required_skills = []
+# Nice-to-have skills for bonus score, e.g. ["Kubernetes", "distributed systems"] (default: [])
+bonus_skills = []
+
+# --- Browser Application (ATS Form-Filling) ---
+[apply]
+# Enable the automated ATS form-filling stage (default: true)
+enabled = true
+# Run Playwright Chromium headlessly; set false to watch the browser window (default: true)
+headless = true
+# Path to the Node.js Playwright sidecar script (default: "sidecar/playwright/index.mjs")
+sidecar_script = "sidecar/playwright/index.mjs"
+# Explicit path to Chrome/Chromium executable; auto-detected from common system paths if unset (default: auto-detected)
+# chrome_path = "/usr/bin/google-chrome"
+# Directory where pre-submit and CAPTCHA screenshots are saved (default: "<data_dir>/screenshots")
+# screenshots_dir = "~/.local/share/get-hired/screenshots"
+
+# --- MCP (Model Context Protocol) ---
+[mcp]
+# Enable connecting external MCP stdio servers during pipeline runs (default: true)
+enabled = true
+
+# Example: connect an external MCP server
+# [[mcp.servers]]
+# name = "fetch"                                  # Unique server identifier
+# command = "npx"                                 # Executable to spawn over stdio
+# args = ["-y", "@modelcontextprotocol/server-fetch"]  # Command arguments (default: [])
+# env = {}                                        # Extra environment variables (default: {})
+# read_only = true                                # Allow discovered tools during dossier research (default: true)
+# enabled = true                                  # Whether this server is active (default: true)
