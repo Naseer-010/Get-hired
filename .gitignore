@@ -2,13 +2,15 @@
 /target/
 **/*.rs.bk
 *.pdb
+# Cargo.lock  # Kept committed for workspace binaries
 
-# SQLite databases & local runtime data
+# SQLite databases, logs & local runtime data
 *.db
 *.db-wal
 *.db-shm
 *.sqlite
 *.sqlite3
+*.log
 data/
 
 # Secrets, environment files & local configs
@@ -18,8 +20,12 @@ data/
 *.key
 *.pem
 config.toml
+!config.example.toml
 credentials*.json
 token*.json
+
+# Internal docs
+ImplementationPlan.docx
 
 # Browser automation / screenshots / sidecar deps
 screenshots/

@@ -134,15 +134,22 @@ pub fn format_application_approval_card(
     }
 
     if let Some(serde_json::Value::Object(map)) = &app.form_data {
-        text.push_str("\n<b>Filled Fields:</b>\n");
-        for (k, v) in map.iter().take(6) {
-            let val_str = v.as_str().unwrap_or("-");
-            let short = if val_str.chars().count() > 80 {
-                format!("{}...", val_str.chars().take(77).collect::<String>())
-            } else {
-                val_str.to_string()
-            };
-            text.push_str(&format!("• <b>{}:</b> {}\n", escape_html(k), escape_html(&short)));
+        let fields: Vec<_> = map
+            .iter()
+            .filter(|(k, _)| !k.starts_with("__"))
+            .take(6)
+            .collect();
+        if !fields.is_empty() {
+            text.push_str("\n<b>Filled Fields:</b>\n");
+            for (k, v) in fields {
+                let val_str = v.as_str().unwrap_or("-");
+                let short = if val_str.chars().count() > 80 {
+                    format!("{}...", val_str.chars().take(77).collect::<String>())
+                } else {
+                    val_str.to_string()
+                };
+                text.push_str(&format!("• <b>{}:</b> {}\n", escape_html(k), escape_html(&short)));
+            }
         }
     }
 
@@ -335,5 +342,49 @@ mod tests {
         let captcha = format_captcha_alert(&app, &opp, Some("screenshots/cap.png"));
         assert!(matches!(captcha.kind, OutboundKind::CaptchaAlert));
         assert!(captcha.text.contains("CAPTCHA Detected"));
+    }
+
+    #[test]
+    fn test_application_approval_card_filters_internal_keys() {
+        let opp = Opportunity::new("Founding Eng", "HyperionDB", SourceKind::Greenhouse);
+        let app = Application {
+            id: Id::new(),
+            opportunity_id: opp.id,
+            platform: SourceKind::Greenhouse,
+            status: ApplicationStatus::PendingApproval,
+            form_data: Some(serde_json::json!({
+                "__submit_selector": "button[type=submit]",
+                "__apply_url": "https://boards.greenhouse.io/hyperion/jobs/1",
+                "First Name": "Ada",
+                "Email": "ada@example.com",
+                "Phone": "555-0100",
+                "Location": "SF",
+                "LinkedIn": "https://linkedin.com/in/ada",
+                "GitHub": "https://github.com/ada",
+            })),
+            screenshot_path: None,
+            submitted_at: None,
+            created_at: Utc::now(),
+        };
+
+        let card = format_application_approval_card(&app, &opp, &[], false);
+        assert!(!card.text.contains("__submit_selector"));
+        assert!(!card.text.contains("__apply_url"));
+        assert!(card.text.contains("Filled Fields:"));
+        assert!(card.text.contains("First Name"));
+        assert!(card.text.contains("GitHub"));
+
+        let internal_only_app = Application {
+            form_data: Some(serde_json::json!({
+                "__submit_selector": "button[type=submit]",
+                "__apply_url": "https://example.com",
+            })),
+            ..app
+        };
+        let internal_only_card =
+            format_application_approval_card(&internal_only_app, &opp, &[], false);
+        assert!(!internal_only_card.text.contains("Filled Fields:"));
+        assert!(!internal_only_card.text.contains("__submit_selector"));
+        assert!(!internal_only_card.text.contains("__apply_url"));
     }
 }

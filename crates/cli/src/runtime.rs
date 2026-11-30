@@ -18,7 +18,9 @@ use get_hired_outreach::{
     MockEmailSender, OpportunityScorer, SelectionCoachHook,
 };
 use get_hired_pipeline::Pipeline;
-use get_hired_plugin_api::{McpClientManager, PluginKind, PluginManifest, PluginRegistry};
+use get_hired_plugin_api::{
+    McpClientManager, PluginKind, PluginManifest, PluginRegistry, PLUGIN_API_VERSION,
+};
 use get_hired_sources::{
     AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
     YcSource, DEFAULT_YC_HIRING_URL,
@@ -107,12 +109,7 @@ pub fn build_browser_driver(config: &AppConfig, faux: bool) -> Arc<dyn BrowserDr
     }
 }
 
-/// Assemble [`PluginRegistry`] with compiled `Source`/`Hook`/`Channel` manifests plus external MCP tools.
-pub async fn build_plugin_registry(
-    config: &AppConfig,
-    sources: &[Arc<dyn Source>],
-    connect_mcp: bool,
-) -> (PluginRegistry, Option<McpClientManager>) {
+fn build_static_registry(config: &AppConfig, sources: &[Arc<dyn Source>]) -> PluginRegistry {
     let mut reg = PluginRegistry::new();
     for s in sources {
         reg.register_source(s.clone(), "Built-in opportunity discovery source");
@@ -133,6 +130,43 @@ pub async fn build_plugin_registry(
             false,
         ));
     }
+    reg
+}
+
+/// Build a static [`PluginRegistry`] of configured manifests without spawning external MCP servers.
+pub fn list_plugin_manifests(
+    config: &AppConfig,
+    sources: &[Arc<dyn Source>],
+) -> PluginRegistry {
+    let mut reg = build_static_registry(config, sources);
+    if config.mcp.enabled {
+        for server in config.mcp.servers.iter().filter(|s| s.enabled) {
+            let cmd = if server.args.is_empty() {
+                server.command.clone()
+            } else {
+                format!("{} {}", server.command, server.args.join(" "))
+            };
+            reg.add_manifest(PluginManifest {
+                name: server.name.clone(),
+                version: PLUGIN_API_VERSION.to_string(),
+                api_version: PLUGIN_API_VERSION.to_string(),
+                kind: PluginKind::McpServer,
+                description: format!("Configured MCP stdio server ({})", cmd),
+                read_only: server.read_only,
+                transport: "mcp-stdio".to_string(),
+            });
+        }
+    }
+    reg
+}
+
+/// Assemble [`PluginRegistry`] with compiled `Source`/`Hook`/`Channel` manifests plus external MCP tools.
+pub async fn build_plugin_registry(
+    config: &AppConfig,
+    sources: &[Arc<dyn Source>],
+    connect_mcp: bool,
+) -> (PluginRegistry, Option<McpClientManager>) {
+    let mut reg = build_static_registry(config, sources);
 
     let mgr = if connect_mcp && config.mcp.enabled && !config.mcp.servers.is_empty() {
         let client_mgr = McpClientManager::new();
@@ -279,4 +313,57 @@ fn seeded_faux_for_pipeline() -> FauxProvider {
         .to_string(),
     ]);
     faux
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use get_hired_plugin_api::McpServerSpec;
+
+    #[test]
+    fn test_list_plugin_manifests_does_not_spawn_mcp_servers() {
+        let mut config = AppConfig::default();
+        config.telegram.enabled = true;
+        config.mcp.enabled = true;
+        config.mcp.servers.push(McpServerSpec {
+            name: "broken-mcp".to_string(),
+            command: "/nonexistent/mcp-binary-should-never-be-spawned".to_string(),
+            args: vec!["--serve".to_string()],
+            read_only: true,
+            enabled: true,
+            ..Default::default()
+        });
+        config.mcp.servers.push(McpServerSpec {
+            name: "disabled-mcp".to_string(),
+            command: "npx".to_string(),
+            args: vec![],
+            read_only: false,
+            enabled: false,
+            ..Default::default()
+        });
+
+        let sources = build_sources(&config, true).unwrap();
+        let reg = list_plugin_manifests(&config, &sources);
+        let manifests = reg.manifests();
+
+        assert!(manifests
+            .iter()
+            .any(|m| m.kind == PluginKind::Source && m.name == "faux"));
+        assert!(manifests
+            .iter()
+            .any(|m| m.kind == PluginKind::Hook && m.name == "selection_coach"));
+        assert!(manifests
+            .iter()
+            .any(|m| m.kind == PluginKind::Channel && m.name == "telegram"));
+
+        let mcp_manifests: Vec<&PluginManifest> = manifests
+            .iter()
+            .filter(|m| m.kind == PluginKind::McpServer)
+            .collect();
+        assert_eq!(mcp_manifests.len(), 1);
+        assert_eq!(mcp_manifests[0].name, "broken-mcp");
+        assert!(mcp_manifests[0].read_only);
+        assert_eq!(mcp_manifests[0].transport, "mcp-stdio");
+        assert_eq!(reg.stats().tools_total, 0);
+    }
 }

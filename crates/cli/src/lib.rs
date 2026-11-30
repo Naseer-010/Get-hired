@@ -1,5 +1,6 @@
 //! get-hired CLI - clap command definitions and routing.
 
+pub mod chat;
 pub mod config;
 pub mod profile;
 pub mod runtime;
@@ -110,7 +111,18 @@ pub enum Commands {
     Status,
 
     /// Launch the interactive TUI dashboard
-    Tui,
+    Tui {
+        /// Use offline faux sources and faux LLM (for safe testing)
+        #[arg(long)]
+        faux: bool,
+    },
+
+    /// Launch interactive chat REPL (like opencode) with /slash commands and LLM prompting
+    Chat {
+        /// Use offline faux LLM provider (for safe testing without API keys)
+        #[arg(long)]
+        faux: bool,
+    },
 
     /// Manage LLM provider configuration and BYO API keys
     Llm {
@@ -441,4 +453,18 @@ pub enum ConfigAction {
         #[arg(action = clap::ArgAction::Set)]
         enabled: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tui_faux_flag_parsing() {
+        let default_cli = Cli::try_parse_from(["get-hired", "tui"]).unwrap();
+        assert!(matches!(default_cli.command, Commands::Tui { faux: false }));
+
+        let faux_cli = Cli::try_parse_from(["get-hired", "tui", "--faux"]).unwrap();
+        assert!(matches!(faux_cli.command, Commands::Tui { faux: true }));
+    }
 }

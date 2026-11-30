@@ -17,8 +17,8 @@ use tracing_subscriber::{fmt, EnvFilter};
 use get_hired_channels::{format_digest_messages, MockChannel, TelegramChannel};
 use get_hired_cli::config::{mask_secret, AppConfig};
 use get_hired_cli::{
-    profile, runtime, tui, AnswersAction, ApplyAction, Cli, Commands, ConfigAction, DraftsAction,
-    GmailAction, LlmAction, McpAction, ProfileAction, SourcesAction, TelegramAction,
+    chat, profile, runtime, tui, AnswersAction, ApplyAction, Cli, Commands, ConfigAction,
+    DraftsAction, GmailAction, LlmAction, McpAction, ProfileAction, SourcesAction, TelegramAction,
 };
 use get_hired_core::traits::{Channel, Outbound, OutboundKind, Source, SourceContext, Tool};
 use get_hired_core::types::{ApplicationStatus, DraftStatus};
@@ -98,11 +98,12 @@ async fn main() -> Result<()> {
         Commands::Answers { action } => cmd_answers(action, &config).await,
         Commands::Gmail { action } => cmd_gmail(action, cfg_path, &mut config).await,
         Commands::Status => cmd_status(&config).await,
-        Commands::Tui => cmd_tui(&config).await,
+        Commands::Tui { faux } => cmd_tui(faux, &config).await,
+        Commands::Chat { faux } => chat::run_chat(config.clone(), faux).await,
         Commands::Llm { action } => cmd_llm(action, cfg_path, &mut config).await,
         Commands::Telegram { action } => cmd_telegram(action, cfg_path, &mut config).await,
         Commands::Mcp { action } => cmd_mcp(action, cfg_path, &mut config).await,
-        Commands::Plugins => cmd_plugins(&config).await,
+        Commands::Plugins => cmd_plugins(&config),
         Commands::Config { action } => cmd_config(action, cfg_path, &mut config),
         Commands::Export {
             what,
@@ -416,7 +417,8 @@ fn source_vec_mut<'a>(
 /// Start the long-running agent server (scheduler + Telegram bot + pipeline).
 async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<()> {
     if !foreground {
-        warn!("Background daemonization not enabled; running in foreground.");
+        println!("Note: Background daemonization not yet supported. Running in foreground.");
+        println!("Press Ctrl+C to stop.");
     }
 
     let db = Database::new(&config.database_path).await?;
@@ -590,14 +592,29 @@ async fn cmd_drafts(action: DraftsAction, config: &AppConfig) -> Result<()> {
     match action {
         DraftsAction::List { status } => {
             let rows = match status.as_deref() {
-                Some("pending") | Some("pending_approval") => {
-                    DraftRepo::by_status(db.pool(), DraftStatus::PendingApproval, 100)
+                Some(s) => match parse_draft_status(s) {
+                    Some(parsed) => DraftRepo::by_status(db.pool(), parsed, 100)
                         .await?
                         .into_iter()
-                        .map(|d| (d.id.to_string(), d.status.as_str().to_string(), d.channel.to_string(), d.subject))
-                        .collect::<Vec<_>>()
-                }
-                _ => DraftRepo::recent(db.pool(), 50)
+                        .map(|d| {
+                            (
+                                d.id.to_string(),
+                                d.status.as_str().to_string(),
+                                d.channel.to_string(),
+                                d.subject,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    None => {
+                        eprintln!(
+                            "Unknown status '{}'. Valid: pending_approval, approved, sent, edited, skipped, generated",
+                            s
+                        );
+                        db.close().await;
+                        return Ok(());
+                    }
+                },
+                None => DraftRepo::recent(db.pool(), 50)
                     .await?
                     .into_iter()
                     .map(|r| (r.id, r.status, r.channel, r.subject))
@@ -665,6 +682,19 @@ async fn resolve_draft_id(db: &Database, id_or_prefix: &str) -> Result<String> {
         0 => anyhow::bail!("No draft matching '{}'", id_or_prefix),
         1 => Ok(matches.into_iter().next().unwrap()),
         _ => anyhow::bail!("Ambiguous draft prefix '{}'; provide more characters", id_or_prefix),
+    }
+}
+
+/// Parse a CLI `--status` string into a [`DraftStatus`] variant.
+fn parse_draft_status(status: &str) -> Option<DraftStatus> {
+    match status.to_lowercase().as_str() {
+        "pending" | "pending_approval" => Some(DraftStatus::PendingApproval),
+        "sent" => Some(DraftStatus::Sent),
+        "approved" => Some(DraftStatus::Approved),
+        "skipped" => Some(DraftStatus::Skipped),
+        "edited" => Some(DraftStatus::Edited),
+        "generated" => Some(DraftStatus::Generated),
+        _ => None,
     }
 }
 
@@ -1061,12 +1091,12 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
 }
 
 /// Launch TUI dashboard.
-async fn cmd_tui(config: &AppConfig) -> Result<()> {
+async fn cmd_tui(faux: bool, config: &AppConfig) -> Result<()> {
     if !std::io::stdout().is_terminal() {
         anyhow::bail!("`get-hired tui` requires an interactive terminal (TTY).");
     }
     let db = Database::new(&config.database_path).await?;
-    let result = tui::run_tui(config, &db).await;
+    let result = tui::run_tui(config, &db, faux).await;
     db.close().await;
     result
 }
@@ -1489,9 +1519,9 @@ async fn cmd_mcp(
 }
 
 /// Show frozen Plugin API contract version and active/configured plugin manifests.
-async fn cmd_plugins(config: &AppConfig) -> Result<()> {
+fn cmd_plugins(config: &AppConfig) -> Result<()> {
     let sources = runtime::build_sources(config, false)?;
-    let (reg, _mgr) = runtime::build_plugin_registry(config, &sources, config.mcp.enabled).await;
+    let reg = runtime::list_plugin_manifests(config, &sources);
     let stats = reg.stats();
 
     println!("\nget-hired Plugin API\n");
@@ -1778,4 +1808,25 @@ async fn cmd_audit(limit: i64, kind: Option<&str>, config: &AppConfig) -> Result
 
     db.close().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_draft_status() {
+        assert_eq!(parse_draft_status("pending"), Some(DraftStatus::PendingApproval));
+        assert_eq!(
+            parse_draft_status("pending_approval"),
+            Some(DraftStatus::PendingApproval)
+        );
+        assert_eq!(parse_draft_status("PENDING"), Some(DraftStatus::PendingApproval));
+        assert_eq!(parse_draft_status("sent"), Some(DraftStatus::Sent));
+        assert_eq!(parse_draft_status("approved"), Some(DraftStatus::Approved));
+        assert_eq!(parse_draft_status("skipped"), Some(DraftStatus::Skipped));
+        assert_eq!(parse_draft_status("edited"), Some(DraftStatus::Edited));
+        assert_eq!(parse_draft_status("generated"), Some(DraftStatus::Generated));
+        assert_eq!(parse_draft_status("unknown"), None);
+    }
 }
