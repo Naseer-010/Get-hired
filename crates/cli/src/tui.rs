@@ -242,9 +242,9 @@ async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
 }
 
 /// Launch the interactive ratatui TUI dashboard.
-pub async fn run_tui(config: &AppConfig, db: &Database) -> Result<()> {
+pub async fn run_tui(config: &AppConfig, db: &Database, faux: bool) -> Result<()> {
     let mut state = TuiState::load(db).await?;
-    let (pipeline, _) = runtime::build_pipeline(config, db, false, None).await?;
+    let (pipeline, _) = runtime::build_pipeline(config, db, faux, None).await?;
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
