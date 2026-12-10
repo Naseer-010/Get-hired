@@ -60,24 +60,23 @@ impl FollowupGenerator {
                 let cleaned = clean_json_response(&resp.content);
                 serde_json::from_str::<FollowupPayload>(cleaned)
                     .map(|p| p.body)
-                    .unwrap_or_else(|_| default_followup_body(&contact.name, &profile.name, followup_number))
+                    .unwrap_or_else(|_| {
+                        default_followup_body(&contact.name, &profile.name, followup_number)
+                    })
             }
             Err(_) => default_followup_body(&contact.name, &profile.name, followup_number),
         };
 
         let capped: String = body.chars().take(MAX_FOLLOWUP_CHARS).collect();
-        let subject = original_draft
-            .subject
-            .as_deref()
-            .map(|s| {
-                if s.to_lowercase().starts_with("re:") {
-                    s.to_string()
-                } else {
-                    format!("Re: {}", s)
-                }
-            });
+        let subject = original_draft.subject.as_deref().map(|s| {
+            if s.to_lowercase().starts_with("re:") {
+                s.to_string()
+            } else {
+                format!("Re: {}", s)
+            }
+        });
 
-        Ok(Draft {
+        let draft = Draft {
             id: Id::new(),
             opportunity_id: opp.id,
             contact_id: contact.id,
@@ -88,7 +87,11 @@ impl FollowupGenerator {
             hook: original_draft.hook.clone(),
             status: DraftStatus::PendingApproval,
             created_at: Utc::now(),
-        })
+        };
+        crate::drafter::MessageDrafter::new(self.llm.clone())
+            .verify_existing(&draft, profile)
+            .await?;
+        Ok(draft)
     }
 }
 
@@ -126,6 +129,9 @@ mod tests {
             })
             .to_string(),
         );
+        faux.queue_response(
+            serde_json::json!({"verified":true,"issues":[],"revised_body":null}).to_string(),
+        );
         let gen = FollowupGenerator::new(faux);
         let opp = Opportunity::new("Rust Eng", "HyperionDB", SourceKind::YcDirectory);
         let contact = Contact::new("Alex");
@@ -143,7 +149,10 @@ mod tests {
             created_at: Utc::now(),
         };
 
-        let fu = gen.generate(&orig, &opp, &contact, &profile, 1).await.unwrap();
+        let fu = gen
+            .generate(&orig, &opp, &contact, &profile, 1)
+            .await
+            .unwrap();
         assert_eq!(fu.subject.as_deref(), Some("Re: Rust engine"));
         assert!(fu.body.contains("bumping my note"));
     }

@@ -63,6 +63,11 @@ pub struct ThreadReplyStatus {
 /// Abstraction over email delivery and reply checking (real Gmail or mock for tests).
 #[async_trait]
 pub trait EmailSender: Send + Sync {
+    /// True only for an in-memory action adapter. Real transports must retain the default.
+    fn is_mock(&self) -> bool {
+        false
+    }
+
     /// Send an email. Requires an [`Approved<EmailPayload>`] token minted by `ApprovalGate`.
     async fn send_email(&self, approved: Approved<EmailPayload>) -> anyhow::Result<SendReceipt>;
 
@@ -85,9 +90,7 @@ pub struct GmailClient {
 
 impl GmailClient {
     pub fn new(config: GmailOAuthConfig) -> anyhow::Result<Self> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let http = Client::builder().timeout(Duration::from_secs(30)).build()?;
         Ok(Self {
             http,
             config,
@@ -172,7 +175,10 @@ impl GmailClient {
         let redirect_uri = format!("http://127.0.0.1:{}/callback", actual_port);
         let auth_url = self.authorization_url(&redirect_uri)?;
 
-        println!("\nOpen this URL in your browser to authorize Gmail:\n\n  {}\n", auth_url);
+        println!(
+            "\nOpen this URL in your browser to authorize Gmail:\n\n  {}\n",
+            auth_url
+        );
         println!("Waiting for OAuth2 callback on {} ...", redirect_uri);
 
         let (mut socket, _) = listener.accept().await?;
@@ -190,7 +196,9 @@ impl GmailClient {
 
         let token_resp = self.exchange_code(&code, &redirect_uri).await?;
         token_resp.refresh_token.ok_or_else(|| {
-            anyhow::anyhow!("Google did not return a refresh_token; ensure prompt=consent and retry")
+            anyhow::anyhow!(
+                "Google did not return a refresh_token; ensure prompt=consent and retry"
+            )
         })
     }
 
@@ -222,7 +230,9 @@ impl GmailClient {
             .refresh_token
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Missing gmail.refresh_token — run `get-hired gmail auth`"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("Missing gmail.refresh_token — run `get-hired gmail auth`")
+            })?;
 
         let resp = self
             .http
@@ -292,9 +302,9 @@ impl EmailSender for GmailClient {
             info!(to = %payload.to, subject = %payload.subject, "[DRY-RUN] Simulated Gmail send");
             return Ok(SendReceipt {
                 gmail_message_id: format!("dry-msg-{}", chrono::Utc::now().timestamp_millis()),
-                gmail_thread_id: payload
-                    .thread_id
-                    .unwrap_or_else(|| format!("dry-thread-{}", chrono::Utc::now().timestamp_millis())),
+                gmail_thread_id: payload.thread_id.unwrap_or_else(|| {
+                    format!("dry-thread-{}", chrono::Utc::now().timestamp_millis())
+                }),
                 dry_run: true,
             });
         }
@@ -475,6 +485,10 @@ impl MockEmailSender {
 
 #[async_trait]
 impl EmailSender for MockEmailSender {
+    fn is_mock(&self) -> bool {
+        true
+    }
+
     async fn send_email(&self, approved: Approved<EmailPayload>) -> anyhow::Result<SendReceipt> {
         let dry_run = approved.is_dry_run();
         let payload = approved.into_inner();

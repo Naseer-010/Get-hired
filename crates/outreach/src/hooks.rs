@@ -51,7 +51,10 @@ impl Hook for SelectionCoachHook {
         let source = data.get("source").and_then(Value::as_str).unwrap_or("");
 
         // 1. Highlight the strongest matching project or achievement from EvidenceBank
-        let hits = self.profile.evidence_bank.search(&format!("{} {}", title, company));
+        let hits = self
+            .profile
+            .evidence_bank
+            .search(&format!("{} {}", title, company));
         if let Some(best) = hits.first() {
             suggestions.push(format!("Lead with verified evidence: \"{}\"", best.claim));
         } else if let Some(proj) = self.profile.projects.first() {
