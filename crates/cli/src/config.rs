@@ -19,6 +19,7 @@ use get_hired_plugin_api::McpServerSpec;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub monitoring: crate::monitoring::MonitoringConfig,
     /// Database file path
     pub database_path: String,
     /// Log level (trace, debug, info, warn, error)
@@ -152,6 +153,7 @@ impl Default for SourcesConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            monitoring: Default::default(),
             database_path: default_data_path("get-hired.db"),
             log_level: "info".to_string(),
             dry_run: true,

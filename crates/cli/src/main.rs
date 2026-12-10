@@ -82,6 +82,25 @@ async fn main() -> Result<()> {
     let cfg_path = cli.config.as_deref();
 
     match cli.command {
+        Commands::Monitor => {
+            let db = Database::new(&config.database_path).await?;
+            for notice in get_hired_cli::monitoring::poll(&config, &db).await? { println!("{notice}"); }
+            Ok(())
+        },
+        Commands::Feedback { opportunity_id, choice, reset } => {
+            let db = Database::new(&config.database_path).await?;
+            let profile = ProfileRepo::load(db.pool()).await?.context("Ingest a profile first")?;
+            let id = profile.id.to_string();
+            if reset { get_hired_store::repos::LearningRepo::reset(db.pool(), &id).await?; }
+            else if let Some(opp) = opportunity_id {
+                let choice = choice.context("Specify prefer or avoid")?;
+                anyhow::ensure!(matches!(choice.as_str(), "prefer" | "avoid"), "Choice must be prefer or avoid");
+                OpportunityRepo::get_by_id(db.pool(), &opp).await?;
+                get_hired_store::repos::LearningRepo::record(db.pool(), &id, &format!("explicit:{opp}"), &opp, &choice, None).await?;
+            } else { anyhow::ensure!(choice.is_none(), "Specify an opportunity ID"); }
+            println!("{}", serde_json::to_string_pretty(&get_hired_store::repos::LearningRepo::list(db.pool(), &id).await?)?);
+            Ok(())
+        },
         Commands::Init { path } => cmd_init(&path, cfg_path, &config).await,
         Commands::Profile { action } => cmd_profile(action, &config).await,
         Commands::Sources { action } => cmd_sources(action, cfg_path, &mut config).await,
@@ -448,6 +467,9 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
         }
     );
 
+    let monitor_task = if !faux && (config.monitoring.github_enabled || !config.monitoring.resume_paths.is_empty()) {
+        Some(get_hired_cli::monitoring::spawn(config.clone(), db.clone()))
+    } else { None };
     let mut sched = start_scheduler(pipeline.clone(), &config.schedule).await?;
 
     let mut tg_poll_handle = None;
@@ -467,6 +489,7 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
     tokio::signal::ctrl_c().await?;
 
     println!("\nShutting down agent server...");
+    if let Some(task) = monitor_task { task.abort(); let _ = task.await; }
     let _ = sched.shutdown().await;
     if let Some(h) = tg_poll_handle {
         h.abort();

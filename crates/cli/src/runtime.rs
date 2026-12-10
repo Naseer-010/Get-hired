@@ -186,6 +186,9 @@ pub async fn build_pipeline(
     faux: bool,
     override_channel: Option<Arc<dyn Channel>>,
 ) -> Result<(Arc<Pipeline>, Option<Arc<TelegramChannel>>)> {
+    if !config.auto_approve_sources.is_empty() {
+        tracing::warn!("auto_approve_sources is ignored: outbound actions require user approval");
+    }
     let sources = build_sources(config, faux)?;
     let profile = ProfileRepo::load(db.pool()).await?;
     let hooks = Pipeline::default_hooks(profile.clone());
@@ -253,7 +256,7 @@ pub async fn build_pipeline(
         pipeline = pipeline.with_apply(driver, drafting_llm, &config.apply.screenshots_dir);
     }
 
-    Ok((Arc::new(pipeline), tg))
+    Ok((Arc::new(pipeline.with_learning(config.monitoring.learning_enabled)), tg))
 }
 
 fn seeded_faux_for_pipeline() -> FauxProvider {

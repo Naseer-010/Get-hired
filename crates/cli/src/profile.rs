@@ -120,7 +120,7 @@ pub async fn ingest_profile(
 }
 
 /// Use an LLM provider to extract a structured [`UserProfile`] from raw resume / notes text.
-async fn parse_unstructured_profile(text: &str, llm: &dyn LlmProvider) -> Result<UserProfile> {
+pub async fn parse_unstructured_profile(text: &str, llm: &dyn LlmProvider) -> Result<UserProfile> {
     let system_prompt = r#"You extract structured candidate profile JSON from raw resumes, GitHub bios, and project notes.
 Return ONLY valid JSON with these fields (omit unknown optional fields):
 {

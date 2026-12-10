@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod config;
 pub mod profile;
+pub mod monitoring;
 pub mod runtime;
 pub mod tui;
 
@@ -35,6 +36,16 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Poll configured GitHub and resume monitors once (no outbound actions).
+    Monitor,
+    /// Inspect/reset learned signals, or explicitly prefer/avoid an opportunity.
+    Feedback {
+        opportunity_id: Option<String>,
+        /// prefer or avoid
+        choice: Option<String>,
+        #[arg(long, conflicts_with = "opportunity_id")]
+        reset: bool,
+    },
     /// Initialize a new get-hired workspace
     Init {
         /// Directory to initialize in (default: current directory / XDG defaults)
