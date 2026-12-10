@@ -75,7 +75,8 @@ impl FauxProvider {
                 "Good location fit",
                 "Interesting company stage"
             ]
-        }).to_string()
+        })
+        .to_string()
     }
 
     /// Generate a default draft response
@@ -142,18 +143,22 @@ impl LlmProvider for FauxProvider {
         }
 
         // Generate deterministic fake embeddings based on input text
-        let embeddings: Vec<Vec<f64>> = request.texts.iter().map(|text| {
-            let mut embedding = vec![0.0f64; self.embedding_dim];
-            for (i, byte) in text.bytes().enumerate() {
-                embedding[i % self.embedding_dim] += (byte as f64) / 255.0;
-            }
-            // Normalize
-            let magnitude: f64 = embedding.iter().map(|x| x * x).sum::<f64>().sqrt();
-            if magnitude > 0.0 {
-                embedding.iter_mut().for_each(|x| *x /= magnitude);
-            }
-            embedding
-        }).collect();
+        let embeddings: Vec<Vec<f64>> = request
+            .texts
+            .iter()
+            .map(|text| {
+                let mut embedding = vec![0.0f64; self.embedding_dim];
+                for (i, byte) in text.bytes().enumerate() {
+                    embedding[i % self.embedding_dim] += (byte as f64) / 255.0;
+                }
+                // Normalize
+                let magnitude: f64 = embedding.iter().map(|x| x * x).sum::<f64>().sqrt();
+                if magnitude > 0.0 {
+                    embedding.iter_mut().for_each(|x| *x /= magnitude);
+                }
+                embedding
+            })
+            .collect();
 
         Ok(EmbeddingResponse {
             embeddings,
@@ -178,9 +183,7 @@ mod tests {
     #[tokio::test]
     async fn test_faux_default_response() {
         let provider = FauxProvider::new();
-        let request = CompletionRequest::new(vec![
-            ChatMessage::user("test"),
-        ]);
+        let request = CompletionRequest::new(vec![ChatMessage::user("test")]);
         let response = provider.complete(request).await.unwrap();
         assert!(!response.content.is_empty());
         assert_eq!(response.model, "faux-model");
@@ -190,9 +193,7 @@ mod tests {
     async fn test_faux_queued_response() {
         let provider = FauxProvider::new();
         provider.queue_response("Custom response");
-        let request = CompletionRequest::new(vec![
-            ChatMessage::user("test"),
-        ]);
+        let request = CompletionRequest::new(vec![ChatMessage::user("test")]);
         let response = provider.complete(request).await.unwrap();
         assert_eq!(response.content, "Custom response");
     }
@@ -200,9 +201,7 @@ mod tests {
     #[tokio::test]
     async fn test_faux_request_logging() {
         let provider = FauxProvider::new();
-        let request = CompletionRequest::new(vec![
-            ChatMessage::user("logged request"),
-        ]);
+        let request = CompletionRequest::new(vec![ChatMessage::user("logged request")]);
         provider.complete(request).await.unwrap();
         let requests = provider.get_requests();
         assert_eq!(requests.len(), 1);
@@ -213,9 +212,7 @@ mod tests {
     async fn test_faux_error_simulation() {
         let provider = FauxProvider::new();
         provider.set_error(true);
-        let request = CompletionRequest::new(vec![
-            ChatMessage::user("test"),
-        ]);
+        let request = CompletionRequest::new(vec![ChatMessage::user("test")]);
         assert!(provider.complete(request).await.is_err());
     }
 
@@ -231,7 +228,11 @@ mod tests {
         assert_eq!(response.embeddings[0].len(), 256);
 
         // Check normalization
-        let magnitude: f64 = response.embeddings[0].iter().map(|x| x * x).sum::<f64>().sqrt();
+        let magnitude: f64 = response.embeddings[0]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f64>()
+            .sqrt();
         assert!((magnitude - 1.0).abs() < 0.001);
     }
 }

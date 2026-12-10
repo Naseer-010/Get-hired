@@ -15,17 +15,23 @@ use crate::provider::LlmProvider;
 /// - `"anthropic"` -> [`AnthropicProvider`]
 /// - `"openai"`, `"openrouter"`, `"gemini"`, `"ollama"`, `"openai-compatible"` -> [`OpenAiProvider`]
 pub fn build_provider(config: &LlmConfig) -> anyhow::Result<Arc<dyn LlmProvider>> {
-    match config.provider.to_lowercase().as_str() {
-        "faux" => Ok(Arc::new(FauxProvider::new())),
-        "anthropic" => Ok(Arc::new(AnthropicProvider::new(config.clone())?)),
+    crate::guard::GuardedProvider::validate(config)?;
+    let inner: Arc<dyn LlmProvider> = match config.provider.to_lowercase().as_str() {
+        "faux" => Arc::new(FauxProvider::new()),
+        "anthropic" => Arc::new(AnthropicProvider::new(config.clone())?),
+        "gemini-native" => Arc::new(crate::gemini::GeminiProvider::new(config.clone())?),
         "openai" | "openrouter" | "gemini" | "ollama" | "openai-compatible" => {
-            Ok(Arc::new(OpenAiProvider::new(config.clone())?))
+            Arc::new(OpenAiProvider::new(config.clone())?)
         }
         other => anyhow::bail!(
-            "Unknown LLM provider '{}'. Supported: openai, openrouter, gemini, ollama, openai-compatible, anthropic, faux",
+            "Unknown LLM provider '{}'. Supported: openai, openrouter, gemini, gemini-native, ollama, openai-compatible, anthropic, faux",
             other
         ),
-    }
+    };
+    Ok(Arc::new(crate::guard::GuardedProvider {
+        inner,
+        config: config.clone(),
+    }))
 }
 
 #[cfg(test)]
@@ -43,6 +49,7 @@ mod tests {
             max_tokens: 100,
             temperature: 0.0,
             role: LlmRole::Scoring,
+            ..LlmConfig::default()
         };
         assert_eq!(build_provider(&faux_cfg).unwrap().name(), "faux");
 
@@ -56,7 +63,10 @@ mod tests {
             provider: "openrouter".to_string(),
             ..faux_cfg.clone()
         };
-        assert_eq!(build_provider(&openrouter_cfg).unwrap().name(), "openrouter");
+        assert_eq!(
+            build_provider(&openrouter_cfg).unwrap().name(),
+            "openrouter"
+        );
 
         let unknown_cfg = LlmConfig {
             provider: "invalid-provider".to_string(),

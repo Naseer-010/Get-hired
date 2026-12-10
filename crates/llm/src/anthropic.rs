@@ -16,7 +16,7 @@ pub struct AnthropicProvider {
 impl AnthropicProvider {
     pub fn new(config: LlmConfig) -> anyhow::Result<Self> {
         let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
+            .timeout(std::time::Duration::from_secs(config.timeout_seconds))
             .build()?;
         Ok(Self { client, config })
     }
@@ -75,6 +75,7 @@ struct ClaudeResponse {
 
 #[derive(Deserialize)]
 struct ClaudeContent {
+    #[serde(default)]
     text: String,
 }
 
@@ -99,8 +100,9 @@ impl LlmProvider for AnthropicProvider {
         let mut system = request
             .messages
             .iter()
-            .find(|m| m.role == MessageRole::System)
-            .map(|m| m.content.clone());
+            .filter(|m| m.role == MessageRole::System)
+            .map(|m| m.content.clone())
+            .reduce(|a, b| format!("{a}\n\n{b}"));
 
         if let Some(ref schema) = request.json_schema {
             let schema_hint = format!(
@@ -183,8 +185,7 @@ impl LlmProvider for AnthropicProvider {
     }
 
     async fn health_check(&self) -> anyhow::Result<()> {
-        let request =
-            CompletionRequest::new(vec![ChatMessage::user("ping")]).with_max_tokens(5);
+        let request = CompletionRequest::new(vec![ChatMessage::user("ping")]).with_max_tokens(5);
         self.complete(request).await?;
         Ok(())
     }

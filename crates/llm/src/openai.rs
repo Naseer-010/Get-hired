@@ -24,7 +24,7 @@ pub struct OpenAiProvider {
 impl OpenAiProvider {
     pub fn new(config: LlmConfig) -> anyhow::Result<Self> {
         let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
+            .timeout(std::time::Duration::from_secs(config.timeout_seconds))
             .build()?;
         Ok(Self { client, config })
     }
@@ -44,7 +44,9 @@ impl OpenAiProvider {
 
     fn is_local_endpoint(&self) -> bool {
         let base = self.base_url();
-        base.contains("localhost") || base.contains("127.0.0.1") || self.config.provider.eq_ignore_ascii_case("ollama")
+        base.contains("localhost")
+            || base.contains("127.0.0.1")
+            || self.config.provider.eq_ignore_ascii_case("ollama")
     }
 
     fn api_key(&self) -> anyhow::Result<Option<String>> {
@@ -238,9 +240,7 @@ impl LlmProvider for OpenAiProvider {
         let api_key = self.api_key()?;
         let url = format!("{}/embeddings", self.base_url());
 
-        let model = request
-            .model
-            .unwrap_or_else(|| self.config.model.clone());
+        let model = request.model.unwrap_or_else(|| self.config.model.clone());
 
         let oai_request = OaiEmbeddingRequest {
             model: model.clone(),
@@ -262,7 +262,11 @@ impl LlmProvider for OpenAiProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("OpenAI-compatible embedding API error ({}): {}", status, body);
+            anyhow::bail!(
+                "OpenAI-compatible embedding API error ({}): {}",
+                status,
+                body
+            );
         }
 
         let oai_response: OaiEmbeddingResponse = response.json().await?;
@@ -316,6 +320,7 @@ mod tests {
             max_tokens: 1024,
             temperature: 0.7,
             role: LlmRole::Drafting,
+            ..LlmConfig::default()
         };
         let p = OpenAiProvider::new(cfg).unwrap();
         assert_eq!(p.base_url(), "https://openrouter.ai/api/v1");
@@ -328,6 +333,7 @@ mod tests {
             max_tokens: 1024,
             temperature: 0.7,
             role: LlmRole::Scoring,
+            ..LlmConfig::default()
         };
         let ollama = OpenAiProvider::new(ollama_cfg).unwrap();
         assert_eq!(ollama.base_url(), "http://localhost:11434/v1");
