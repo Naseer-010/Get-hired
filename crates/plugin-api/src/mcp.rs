@@ -19,7 +19,9 @@ use rmcp::model::{
 };
 use rmcp::service::RunningService;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
-use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, RoleClient, ServerHandler, ServiceExt};
+use rmcp::{
+    tool, tool_handler, tool_router, ErrorData as McpError, RoleClient, ServerHandler, ServiceExt,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,11 +94,7 @@ pub struct McpToolAdapter {
 }
 
 impl McpToolAdapter {
-    pub fn from_remote(
-        server_name: &str,
-        remote: &McpModelTool,
-        client: McpClientHandle,
-    ) -> Self {
+    pub fn from_remote(server_name: &str, remote: &McpModelTool, client: McpClientHandle) -> Self {
         let remote_name = remote.name.to_string();
         let full_name = format!("mcp__{}__{}", server_name, remote_name);
         let description = remote
@@ -236,10 +234,7 @@ impl McpClientManager {
             adapters.push(adapter);
         }
 
-        self.sessions
-            .lock()
-            .await
-            .push((spec.name.clone(), client));
+        self.sessions.lock().await.push((spec.name.clone(), client));
 
         Ok(adapters)
     }
@@ -306,7 +301,9 @@ impl GetHiredMcpServer {
         }
     }
 
-    #[tool(description = "Return current get-hired workspace status, pipeline counts, outreach stats, and application metrics")]
+    #[tool(
+        description = "Return current get-hired workspace status, pipeline counts, outreach stats, and application metrics"
+    )]
     async fn get_status(&self) -> Result<CallToolResult, McpError> {
         json_tool_result(self.backend.status_json().await)
     }
@@ -329,7 +326,9 @@ impl GetHiredMcpServer {
         json_tool_result(self.backend.search_evidence(args.query, limit).await)
     }
 
-    #[tool(description = "List pending, approved, sent, or skipped outreach message drafts (read-only)")]
+    #[tool(
+        description = "List pending, approved, sent, or skipped outreach message drafts (read-only)"
+    )]
     async fn list_drafts(
         &self,
         Parameters(args): Parameters<ListByStatusArgs>,
@@ -338,7 +337,9 @@ impl GetHiredMcpServer {
         json_tool_result(self.backend.list_drafts(args.status, limit).await)
     }
 
-    #[tool(description = "List automated ATS applications and their screenshot/submission states (read-only)")]
+    #[tool(
+        description = "List automated ATS applications and their screenshot/submission states (read-only)"
+    )]
     async fn list_applications(
         &self,
         Parameters(args): Parameters<ListByStatusArgs>,
@@ -368,7 +369,9 @@ fn json_tool_result(res: anyhow::Result<Value>) -> Result<CallToolResult, McpErr
             let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
             Ok(CallToolResult::success(vec![ContentBlock::text(pretty)]))
         }
-        Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e.to_string())])),
+        Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(
+            e.to_string(),
+        )])),
     }
 }
 
@@ -409,7 +412,11 @@ mod tests {
             ]))
         }
 
-        async fn list_drafts(&self, _status: Option<String>, _limit: usize) -> anyhow::Result<Value> {
+        async fn list_drafts(
+            &self,
+            _status: Option<String>,
+            _limit: usize,
+        ) -> anyhow::Result<Value> {
             Ok(serde_json::json!([]))
         }
 
@@ -446,7 +453,9 @@ mod tests {
         assert!(names.contains(&"list_opportunities".to_string()));
         assert!(names.contains(&"search_evidence".to_string()));
         // Safety invariant: no un-gated send or submit tools exposed
-        assert!(!names.iter().any(|n| n.contains("send") || n.contains("submit")));
+        assert!(!names
+            .iter()
+            .any(|n| n.contains("send") || n.contains("submit")));
 
         // Wrap remote MCP tool in PluginRegistry as ToolSafety::ReadOnly and execute via dyn Tool
         let mut reg = PluginRegistry::new();

@@ -209,11 +209,7 @@ impl PluginRegistry {
     pub fn tool_schemas(&self) -> Vec<(ToolSchema, ToolSafety)> {
         self.tool_order
             .iter()
-            .filter_map(|name| {
-                self.tools
-                    .get(name)
-                    .map(|r| (r.tool.schema(), r.safety))
-            })
+            .filter_map(|name| self.tools.get(name).map(|r| (r.tool.schema(), r.safety)))
             .collect()
     }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, instrument, warn};
 
 use get_hired_apply::{
@@ -116,6 +116,10 @@ pub struct Pipeline {
     dry_run: bool,
     max_retries: i32,
     learning_enabled: bool,
+    run_lock: Mutex<()>,
+    action_lock: Mutex<()>,
+    configured_rubric: Option<get_hired_core::types::ScoringRubric>,
+    source_filters: Vec<String>,
 }
 
 impl Pipeline {
@@ -153,6 +157,10 @@ impl Pipeline {
             dry_run,
             learning_enabled: true,
             max_retries: 3,
+            run_lock: Mutex::new(()),
+            action_lock: Mutex::new(()),
+            configured_rubric: None,
+            source_filters: vec![],
         }
     }
 
@@ -208,10 +216,40 @@ impl Pipeline {
         self
     }
 
-    async fn record_choice(&self, subject: &str, opp: &str, choice: &str, details: Option<&str>) -> anyhow::Result<()> {
+    pub fn with_source_filters(mut self, filters: Vec<String>) -> Self {
+        self.source_filters = filters;
+        self
+    }
+
+    /// Configuration policy is authoritative; profile preferences remain user evidence.
+    pub fn with_policy(
+        mut self,
+        safety: SafetyLimits,
+        rubric: get_hired_core::types::ScoringRubric,
+    ) -> Self {
+        self.safety = safety;
+        self.configured_rubric = Some(rubric);
+        self
+    }
+
+    async fn record_choice(
+        &self,
+        subject: &str,
+        opp: &str,
+        choice: &str,
+        details: Option<&str>,
+    ) -> anyhow::Result<()> {
         if self.learning_enabled {
             if let Some(profile) = ProfileRepo::load(self.db.pool()).await? {
-                get_hired_store::repos::LearningRepo::record(self.db.pool(), &profile.id.to_string(), subject, opp, choice, details).await?;
+                get_hired_store::repos::LearningRepo::record(
+                    self.db.pool(),
+                    &profile.id.to_string(),
+                    subject,
+                    opp,
+                    choice,
+                    details,
+                )
+                .await?;
             }
         }
         Ok(())
@@ -220,6 +258,15 @@ impl Pipeline {
     pub async fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::SeqCst);
         self.approval_gate.write().await.set_paused(paused);
+        if let Err(error) = get_hired_store::repos::LearningRepo::set_state(
+            self.db.pool(),
+            "service:paused",
+            if paused { "true" } else { "false" },
+        )
+        .await
+        {
+            error!(%error, "Could not persist pause state");
+        }
     }
 
     pub fn paused_flag(&self) -> Arc<AtomicBool> {
@@ -229,6 +276,7 @@ impl Pipeline {
     /// Execute requested pipeline stages sequentially with SQLite state persistence.
     #[instrument(skip(self, opts))]
     pub async fn run_once(&self, opts: &RunOptions) -> anyhow::Result<PipelineReport> {
+        let _run = self.run_lock.lock().await;
         let mut report = PipelineReport::default();
 
         if self.is_paused() {
@@ -240,11 +288,23 @@ impl Pipeline {
             self.stage_discover(opts, &mut report).await;
         }
 
-        let profile = ProfileRepo::load(self.db.pool()).await?.unwrap_or_else(|| {
+        let stored_profile = ProfileRepo::load(self.db.pool()).await?;
+        anyhow::ensure!(
+            stored_profile.is_some() || !(opts.run_apply || opts.run_draft || opts.run_score),
+            "Ingest a real profile before scoring, drafting, or filling applications"
+        );
+        let mut profile = stored_profile.unwrap_or_else(|| {
             warn!("No ingested user profile found; using empty fallback profile");
             UserProfile::new("Candidate", "candidate@example.com")
         });
 
+        profile.safety_limits = self.safety.clone();
+        if let Some(rubric) = &self.configured_rubric {
+            profile.rubric = rubric.clone();
+        }
+        // Monitoring stores independently collected evidence in the same bank.
+        profile.evidence_bank =
+            get_hired_store::repos::EvidenceRepo::load_bank(self.db.pool()).await?;
         let mut coach_tips_by_opp: HashMap<String, Vec<String>> = HashMap::new();
 
         if opts.run_score {
@@ -268,6 +328,8 @@ impl Pipeline {
             self.stage_track_and_followup(&profile, &mut report).await;
         }
 
+        self.deliver_pending_reviews(&profile, &mut report).await;
+
         if opts.send_digest {
             self.stage_digest(&profile, opts, &coach_tips_by_opp, &mut report)
                 .await;
@@ -280,7 +342,12 @@ impl Pipeline {
         let ctx = SourceContext {
             last_fetch: None,
             max_results: opts.limit,
-            filters: opts.filters.clone(),
+            filters: self
+                .source_filters
+                .iter()
+                .chain(&opts.filters)
+                .cloned()
+                .collect(),
         };
 
         for src in &self.sources {
@@ -288,22 +355,26 @@ impl Pipeline {
                 break;
             }
             info!(source = src.name(), "Fetching opportunities");
-            match src.fetch(&ctx).await {
+            let key = format!("source_checkpoint:{}", src.name());
+            let mut source_ctx = ctx.clone();
+            source_ctx.last_fetch =
+                get_hired_store::repos::LearningRepo::state(self.db.pool(), &key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|t| t.with_timezone(&Utc));
+            if src.name() == "remotive"
+                && source_ctx
+                    .last_fetch
+                    .is_some_and(|t| Utc::now() - t < Duration::hours(6))
+            {
+                continue;
+            }
+            match src.fetch(&source_ctx).await {
                 Ok(items) => {
                     for opp in items {
-                        let cross_dup = OpportunityRepo::exists_by_company_and_title(
-                            self.db.pool(),
-                            &opp.company,
-                            &opp.title,
-                        )
-                        .await
-                        .unwrap_or(false);
-                        if cross_dup {
-                            report.deduped_skipped += 1;
-                            continue;
-                        }
-
-                        match OpportunityRepo::insert(self.db.pool(), &opp).await {
+                        match OpportunityRepo::observe(self.db.pool(), &opp).await {
                             Ok(true) => {
                                 let opp_id = opp.id.to_string();
                                 for c in &opp.contacts {
@@ -342,6 +413,12 @@ impl Pipeline {
                             }
                         }
                     }
+                    let _ = get_hired_store::repos::LearningRepo::set_state(
+                        self.db.pool(),
+                        &key,
+                        &Utc::now().to_rfc3339(),
+                    )
+                    .await;
                 }
                 Err(e) => {
                     warn!(source = src.name(), error = %e, "Source fetch failed");
@@ -360,7 +437,7 @@ impl Pipeline {
         coach_tips_by_opp: &mut HashMap<String, Vec<String>>,
         report: &mut PipelineReport,
     ) {
-        let rows = match OpportunityRepo::by_stage_limit(
+        let rows = match OpportunityRepo::ready_by_stage_limit(
             self.db.pool(),
             OpportunityStage::Discovered,
             opts.limit as i64,
@@ -395,13 +472,37 @@ impl Pipeline {
 
             match self.scorer.score(&opp, profile).await {
                 Ok(mut score_out) => {
-                    if self.learning_enabled && !profile.preferences.excluded_companies.iter().any(|c| c.eq_ignore_ascii_case(&opp.company)) {
-                        match get_hired_store::repos::LearningRepo::adjustment(self.db.pool(), &profile.id.to_string(), &opp.company).await {
+                    let mut learning_opportunity = opp.clone();
+                    learning_opportunity
+                        .tags
+                        .retain(|tag| !tag.starts_with("skill:"));
+                    learning_opportunity.tags.extend(
+                        score_out
+                            .matched_skills
+                            .iter()
+                            .map(|s| format!("skill:{}", s.trim().to_lowercase())),
+                    );
+                    if self.learning_enabled
+                        && !profile
+                            .preferences
+                            .excluded_companies
+                            .iter()
+                            .any(|c| c.eq_ignore_ascii_case(&opp.company))
+                    {
+                        match get_hired_store::repos::LearningRepo::opportunity_adjustment(
+                            self.db.pool(),
+                            &profile.id.to_string(),
+                            &learning_opportunity,
+                        )
+                        .await
+                        {
                             Ok(delta) if delta != 0.0 => {
                                 score_out.score = (score_out.score + delta).clamp(0.0, 1.0);
-                                score_out.reasons.push(format!("Learned company preference adjustment: {delta:+.2}"));
-                            },
-                            Ok(_) => {},
+                                score_out
+                                    .reasons
+                                    .push(format!("Learned preference adjustment: {delta:+.2}"));
+                            }
+                            Ok(_) => {}
                             Err(e) => report.errors.push(format!("Feedback lookup failed: {e}")),
                         }
                     }
@@ -430,9 +531,26 @@ impl Pipeline {
                     let _ = PipelineStateRepo::mark_clean(
                         self.db.pool(),
                         &opp_id,
-                        next_stage.as_str(),
+                        if next_stage == OpportunityStage::Skipped {
+                            "below_threshold"
+                        } else {
+                            next_stage.as_str()
+                        },
                     )
                     .await;
+
+                    if let Err(error) = OpportunityRepo::update_skill_tags(
+                        self.db.pool(),
+                        &opp_id,
+                        &opp.tags,
+                        &score_out.matched_skills,
+                    )
+                    .await
+                    {
+                        report
+                            .errors
+                            .push(format!("Save skill learning features: {error}"));
+                    }
 
                     let ev = PipelineEvent::new(EventKind::OpportunityScored)
                         .with_opportunity(opp.id)
@@ -469,6 +587,24 @@ impl Pipeline {
                         coach_tips_by_opp.insert(opp_id.clone(), suggestions.clone());
                     }
 
+                    if score_out.score >= threshold {
+                        let tip = suggestions.first().cloned().unwrap_or_else(|| {
+                            "Review this opportunity against your current career goals.".into()
+                        });
+                        let _ = get_hired_store::repos::LearningRepo::suggest(
+                            self.db.pool(),
+                            &profile.id.to_string(),
+                            &format!("match:{opp_id}"),
+                            &format!(
+                                "New match: {} at {} ({:.0}%). {}",
+                                opp.title,
+                                opp.company,
+                                score_out.score * 100.0,
+                                tip
+                            ),
+                        )
+                        .await;
+                    }
                     let _ = AuditRepo::log(
                         self.db.pool(),
                         "opportunity_scored",
@@ -498,7 +634,7 @@ impl Pipeline {
     }
 
     async fn stage_research(&self, opts: &RunOptions, report: &mut PipelineReport) {
-        let rows = match OpportunityRepo::by_stage_limit(
+        let rows = match OpportunityRepo::ready_by_stage_limit(
             self.db.pool(),
             OpportunityStage::Scored,
             opts.limit as i64,
@@ -595,11 +731,27 @@ impl Pipeline {
         let Some(ref drafter) = self.drafter else {
             return;
         };
+        let style = if self.learning_enabled {
+            get_hired_store::repos::LearningRepo::draft_style(
+                self.db.pool(),
+                &profile.id.to_string(),
+            )
+            .await
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let drafter = drafter.clone().with_style_examples(if style.is_empty() {
+            vec![]
+        } else {
+            vec![style]
+        });
 
-        let rows = match OpportunityRepo::by_stage_limit(
+        let rows = match OpportunityRepo::workflow_candidates(
             self.db.pool(),
-            OpportunityStage::Researched,
+            self.safety.min_score_threshold,
             opts.limit as i64,
+            true,
         )
         .await
         {
@@ -710,7 +862,7 @@ impl Pipeline {
                             Ok(()) => report.auto_sent += 1,
                             Err(e) => report.errors.push(format!("Auto-send error: {}", e)),
                         }
-                    } else if let Some(ref ch) = self.channel {
+                    } else if self.channel.is_some() {
                         let evidence_claims = lookup_evidence_claims(profile, &draft.evidence_refs);
                         let card = format_draft_approval_card(
                             &draft,
@@ -720,7 +872,18 @@ impl Pipeline {
                             &coach_tips,
                             self.dry_run,
                         );
-                        if let Err(e) = ch.send(card).await {
+                        if let Err(e) = self
+                            .send_review(
+                                &format!(
+                                    "review:d:{}:{}:{}",
+                                    draft.id,
+                                    draft.review_token(),
+                                    self.dry_run
+                                ),
+                                card,
+                            )
+                            .await
+                        {
                             report
                                 .errors
                                 .push(format!("Send approval card error: {}", e));
@@ -756,25 +919,14 @@ impl Pipeline {
             return;
         }
 
-        let mut candidates = OpportunityRepo::by_stage_limit(
+        let candidates = OpportunityRepo::workflow_candidates(
             self.db.pool(),
-            OpportunityStage::Researched,
+            self.safety.min_score_threshold,
             opts.limit as i64,
+            false,
         )
         .await
         .unwrap_or_default();
-
-        // Also allow Scored ATS listings when research hasn't converted them yet
-        if candidates.len() < opts.limit {
-            let scored = OpportunityRepo::by_stage_limit(
-                self.db.pool(),
-                OpportunityStage::Scored,
-                (opts.limit - candidates.len()) as i64,
-            )
-            .await
-            .unwrap_or_default();
-            candidates.extend(scored);
-        }
 
         for row in candidates {
             if self.is_paused() {
@@ -835,13 +987,7 @@ impl Pipeline {
         {
             Ok(s) => s,
             Err(e) => {
-                record_retry_failure(
-                    &self.db,
-                    &opp_id,
-                    opp.stage.as_str(),
-                    &e.to_string(),
-                )
-                .await;
+                record_retry_failure(&self.db, &opp_id, opp.stage.as_str(), &e.to_string()).await;
                 report
                     .errors
                     .push(format!("Browser open failed ({}): {}", opp.company, e));
@@ -861,6 +1007,7 @@ impl Pipeline {
         };
 
         if snapshot.captcha_detected {
+            app.form_data = Some(serde_json::json!({"__captcha":true,"__apply_url":target_url}));
             let _ = ApplicationRepo::save(self.db.pool(), &app).await;
             let _ = AuditRepo::log(
                 self.db.pool(),
@@ -870,15 +1017,7 @@ impl Pipeline {
             )
             .await;
             report.captchas_paused += 1;
-            if let Some(ref ch) = self.channel {
-                let _ = ch
-                    .send(format_captcha_alert(
-                        &app,
-                        opp,
-                        snapshot.screenshot_path.as_deref(),
-                    ))
-                    .await;
-            }
+            let _ = self.send_application_pause(&app, opp).await;
             return;
         }
 
@@ -915,6 +1054,7 @@ impl Pipeline {
             app.form_data = Some(serde_json::json!({
                 "__pending_question": first_q.question,
                 "__is_sensitive": first_q.is_sensitive,
+                "__options": first_q.options,
                 "filled_preview": plan.form_data,
             }));
             let _ = ApplicationRepo::save(self.db.pool(), &app).await;
@@ -931,17 +1071,7 @@ impl Pipeline {
             .await;
             report.questions_asked += 1;
 
-            if let Some(ref ch) = self.channel {
-                let _ = ch
-                    .send(format_question_prompt(
-                        &app,
-                        opp,
-                        &first_q.question,
-                        &first_q.options,
-                        first_q.is_sensitive,
-                    ))
-                    .await;
-            }
+            let _ = self.send_application_pause(&app, opp).await;
             return;
         }
 
@@ -960,8 +1090,20 @@ impl Pipeline {
         };
 
         app.screenshot_path = outcome.screenshot_path.clone();
+        if !outcome.errors.is_empty() {
+            app.status = ApplicationStatus::Failed;
+            app.form_data = Some(serde_json::json!({"__fill_errors": outcome.errors}));
+            let _ = ApplicationRepo::save(self.db.pool(), &app).await;
+            report.errors.push(format!(
+                "Incomplete form for {}: {}",
+                opp.company,
+                outcome.errors.join("; ")
+            ));
+            return;
+        }
 
         if outcome.captcha_detected {
+            app.form_data = Some(serde_json::json!({"__captcha":true,"__apply_url":target_url}));
             let _ = ApplicationRepo::save(self.db.pool(), &app).await;
             let _ = AuditRepo::log(
                 self.db.pool(),
@@ -971,15 +1113,7 @@ impl Pipeline {
             )
             .await;
             report.captchas_paused += 1;
-            if let Some(ref ch) = self.channel {
-                let _ = ch
-                    .send(format_captcha_alert(
-                        &app,
-                        opp,
-                        outcome.screenshot_path.as_deref(),
-                    ))
-                    .await;
-            }
+            let _ = self.send_application_pause(&app, opp).await;
             return;
         }
 
@@ -994,6 +1128,10 @@ impl Pipeline {
         form_meta.insert(
             "__apply_url".to_string(),
             serde_json::Value::String(target_url),
+        );
+        form_meta.insert(
+            "__review_token".into(),
+            serde_json::json!(outcome.review_token),
         );
         app.form_data = Some(serde_json::Value::Object(form_meta));
         app.status = ApplicationStatus::PendingApproval;
@@ -1051,14 +1189,49 @@ impl Pipeline {
                 Ok(()) => report.applications_submitted += 1,
                 Err(e) => report.errors.push(format!("Auto-submit error: {}", e)),
             }
-        } else if let Some(ref ch) = self.channel {
+        } else if self.channel.is_some() {
             let card = format_application_approval_card(&app, opp, &coach_tips, self.dry_run);
-            if let Err(e) = ch.send(card).await {
+            if let Err(e) = self
+                .send_review(&format!("review:a:{}:{}", app.id, self.dry_run), card)
+                .await
+            {
                 report
                     .errors
                     .push(format!("Send application card error: {}", e));
             }
         }
+    }
+
+    /// Rebuild a form after answering missing questions or after the remote form changed.
+    pub async fn prepare_application(&self, app_id: &str) -> anyhow::Result<PipelineReport> {
+        let _run = self.run_lock.lock().await;
+        let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        anyhow::ensure!(
+            !matches!(
+                app.status,
+                ApplicationStatus::Submitted | ApplicationStatus::Skipped
+            ),
+            "Cannot prepare a completed or skipped application"
+        );
+        let row =
+            OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string()).await?;
+        let opp = OpportunityRepo::row_to_domain(&row)?;
+        let profile = ProfileRepo::load(self.db.pool())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Ingest a profile first"))?;
+        anyhow::ensure!(get_hired_store::repos::ActionRepo::get(self.db.pool(), &format!("app:{}", app.id)).await?.is_none(), "A submission intent exists; inspect the ATS and reconcile the original application before preparing another");
+        // A new identifier invalidates old approval cards for the previous form revision.
+        ApplicationRepo::update_status(self.db.pool(), app_id, ApplicationStatus::Skipped, None)
+            .await?;
+        let mut report = PipelineReport::default();
+        self.process_single_application(&opp, &profile, None, &mut report)
+            .await;
+        if !report.errors.is_empty() {
+            ApplicationRepo::update_status(self.db.pool(), app_id, ApplicationStatus::Failed, None)
+                .await?;
+            anyhow::bail!("Form preparation failed: {}", report.errors.join("; "));
+        }
+        Ok(report)
     }
 
     /// Approve a pending ATS application via [`ApprovalGate`] and submit through [`submit_application`].
@@ -1068,6 +1241,7 @@ impl Pipeline {
         approver: &str,
         channel_name: &str,
     ) -> anyhow::Result<String> {
+        let _action = self.action_lock.lock().await;
         let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
         if matches!(
             app.status,
@@ -1079,11 +1253,17 @@ impl Pipeline {
             ));
         }
 
+        anyhow::ensure!(
+            app.status == ApplicationStatus::PendingApproval,
+            "Application must be filled and reviewed before approval (status: {:?})",
+            app.status
+        );
         let opp_row =
             OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string()).await?;
         let opp = OpportunityRepo::row_to_domain(&opp_row)?;
 
-        self.record_choice(app_id, &app.opportunity_id.to_string(), "approve", None).await?;
+        self.record_choice(app_id, &app.opportunity_id.to_string(), "approve", None)
+            .await?;
         self.execute_approved_application(
             &app,
             &opp,
@@ -1095,8 +1275,15 @@ impl Pipeline {
         .await?;
 
         Ok(format!(
-            "Submitted {:?} application for {} at {}",
-            app.platform, opp.title, opp.company
+            "{} {:?} application for {} at {}",
+            if self.dry_run {
+                "Simulated submission of"
+            } else {
+                "Submitted"
+            },
+            app.platform,
+            opp.title,
+            opp.company
         ))
     }
 
@@ -1107,7 +1294,9 @@ impl Pipeline {
         decision: ApprovalDecision,
     ) -> anyhow::Result<()> {
         let driver = self.browser_driver.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("No BrowserDriver configured (configure Playwright sidecar or use --faux)")
+            anyhow::anyhow!(
+                "No BrowserDriver configured (configure Playwright sidecar or use --faux)"
+            )
         })?;
 
         if !self.dry_run {
@@ -1146,9 +1335,34 @@ impl Pipeline {
             url,
             submit_selector,
             screenshot_dir: self.screenshot_dir.clone(),
+            review_token: app
+                .form_data
+                .as_ref()
+                .and_then(|v| v.get("__review_token"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         };
 
+        let action_id = format!("app:{}", app.id);
         let approved = self.approval_gate.read().await.mint(req, decision)?;
+        if !self.dry_run
+            && get_hired_store::repos::ActionRepo::get(self.db.pool(), &action_id)
+                .await?
+                .is_none()
+        {
+            anyhow::ensure!(
+                get_hired_store::repos::ActionRepo::claim_capped(
+                    self.db.pool(),
+                    &action_id,
+                    None,
+                    &serde_json::to_string(app)?,
+                    self.safety.daily_application_cap,
+                    true
+                )
+                .await?,
+                "Application daily reservation cap reached or approval in progress"
+            );
+        }
         let outcome = submit_application(driver.as_ref(), approved).await?;
 
         let app_id_str = app.id.to_string();
@@ -1174,6 +1388,39 @@ impl Pipeline {
             anyhow::bail!("CAPTCHA detected on submit; paused for human completion");
         }
 
+        if self.dry_run {
+            DailyStatsRepo::increment_today(self.db.pool(), "applications_dry_run", 1).await?;
+            AuditRepo::log(
+                self.db.pool(),
+                "application_dry_run",
+                Some(&opp_id_str),
+                Some(&serde_json::json!({"application_id": app_id_str})),
+            )
+            .await?;
+            return Ok(());
+        }
+        anyhow::ensure!(
+            outcome.submitted,
+            "Submission was not confirmed: {}",
+            outcome
+                .confirmation_text
+                .as_deref()
+                .unwrap_or("no success receipt")
+        );
+        get_hired_store::repos::ActionRepo::receipt(
+            self.db.pool(),
+            &action_id,
+            &serde_json::to_string(&outcome)?,
+        )
+        .await?;
+        let mut saved = app.clone();
+        let mut metadata = saved
+            .form_data
+            .take()
+            .unwrap_or_else(|| serde_json::json!({}));
+        metadata["__submission_receipt"] = serde_json::to_value(&outcome)?;
+        saved.form_data = Some(metadata);
+        ApplicationRepo::save(self.db.pool(), &saved).await?;
         let now = Utc::now().to_rfc3339();
         ApplicationRepo::update_status(
             self.db.pool(),
@@ -1216,21 +1463,14 @@ impl Pipeline {
     /// Skip an application and mark its opportunity skipped.
     pub async fn skip_application(&self, app_id: &str) -> anyhow::Result<()> {
         let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
-        anyhow::ensure!(!matches!(app.status, ApplicationStatus::Submitted), "Cannot skip a submitted application");
-        self.record_choice(app_id, &app.opportunity_id.to_string(), "skip", None).await?;
-        ApplicationRepo::update_status(
-            self.db.pool(),
-            app_id,
-            ApplicationStatus::Skipped,
-            None,
-        )
-        .await?;
-        OpportunityRepo::update_stage(
-            self.db.pool(),
-            &app.opportunity_id.to_string(),
-            OpportunityStage::Skipped,
-        )
-        .await?;
+        anyhow::ensure!(
+            !matches!(app.status, ApplicationStatus::Submitted),
+            "Cannot skip a submitted application"
+        );
+        self.record_choice(app_id, &app.opportunity_id.to_string(), "skip", None)
+            .await?;
+        ApplicationRepo::update_status(self.db.pool(), app_id, ApplicationStatus::Skipped, None)
+            .await?;
         let _ = AuditRepo::log(
             self.db.pool(),
             "application_skipped",
@@ -1343,6 +1583,14 @@ impl Pipeline {
                                 })),
                             )
                             .await;
+                            let _ = self
+                                .record_choice(
+                                    &format!("outcome:{}", sent.opportunity_id),
+                                    &sent.opportunity_id,
+                                    "replied",
+                                    None,
+                                )
+                                .await;
                             report.replies_detected += 1;
 
                             if let Some(ref ch) = self.channel {
@@ -1411,10 +1659,7 @@ impl Pipeline {
             )
             .await
             .unwrap_or_default();
-            let Some(contact) = contacts
-                .into_iter()
-                .find(|c| c.id == orig_draft.contact_id)
-            else {
+            let Some(contact) = contacts.into_iter().find(|c| c.id == orig_draft.contact_id) else {
                 continue;
             };
 
@@ -1438,18 +1683,30 @@ impl Pipeline {
                         .await;
                         report.followups_prepared += 1;
 
-                        if let Some(ref ch) = self.channel {
-                            let claims =
-                                lookup_evidence_claims(profile, &fu_draft.evidence_refs);
+                        if self.channel.is_some() {
+                            let claims = lookup_evidence_claims(profile, &fu_draft.evidence_refs);
                             let card = format_draft_approval_card(
                                 &fu_draft,
                                 &opp,
                                 &contact,
                                 &claims,
-                                &[format!("Follow-up #{} of {}", fu.followup_number, self.safety.max_followups)],
+                                &[format!(
+                                    "Follow-up #{} of {}",
+                                    fu.followup_number, self.safety.max_followups
+                                )],
                                 self.dry_run,
                             );
-                            let _ = ch.send(card).await;
+                            let _ = self
+                                .send_review(
+                                    &format!(
+                                        "review:d:{}:{}:{}",
+                                        fu_draft.id,
+                                        fu_draft.review_token(),
+                                        self.dry_run
+                                    ),
+                                    card,
+                                )
+                                .await;
                         }
                     }
                 }
@@ -1457,6 +1714,183 @@ impl Pipeline {
                     report
                         .errors
                         .push(format!("Followup generation failed: {}", e));
+                }
+            }
+        }
+    }
+
+    async fn send_review(&self, key: &str, card: Outbound) -> anyhow::Result<()> {
+        use get_hired_store::repos::LearningRepo;
+        let marker = if key.starts_with("review:d:") {
+            card.metadata
+                .as_ref()
+                .and_then(|m| m.get("draft_id"))
+                .and_then(|v| v.as_str())
+                .map(|id| format!("notified:d:{id}:{}", self.dry_run))
+        } else if key.starts_with("review:a:") {
+            card.metadata
+                .as_ref()
+                .and_then(|m| m.get("application_id"))
+                .and_then(|v| v.as_str())
+                .map(|id| format!("notified:a:{id}:{}", self.dry_run))
+        } else {
+            None
+        };
+        if LearningRepo::state(self.db.pool(), key).await?.is_some() {
+            if let Some(marker) = marker {
+                LearningRepo::set_state(self.db.pool(), &marker, "delivered").await?;
+            }
+            return Ok(());
+        }
+        if let Some(channel) = &self.channel {
+            channel.send(card).await?;
+            LearningRepo::set_state(self.db.pool(), key, "delivered").await?;
+            if let Some(marker) = marker {
+                LearningRepo::set_state(self.db.pool(), &marker, "delivered").await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_application_pause(
+        &self,
+        app: &Application,
+        opp: &Opportunity,
+    ) -> anyhow::Result<()> {
+        let metadata = app.form_data.as_ref();
+        if let Some(question) = metadata
+            .and_then(|m| m.get("__pending_question"))
+            .and_then(|v| v.as_str())
+        {
+            let options: Vec<String> = metadata
+                .and_then(|m| m.get("__options"))
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let sensitive = metadata
+                .and_then(|m| m.get("__is_sensitive"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            self.send_review(
+                &format!("question:{}:{question}", app.id),
+                format_question_prompt(app, opp, question, &options, sensitive),
+            )
+            .await
+        } else if metadata
+            .and_then(|m| m.get("__captcha"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            self.send_review(
+                &format!("captcha:{}", app.id),
+                format_captcha_alert(app, opp, app.screenshot_path.as_deref()),
+            )
+            .await
+        } else {
+            self.send_review(&format!("attention:{}:{}", app.id, app.status.as_str()), Outbound { kind: OutboundKind::StatusUpdate, text: format!("Application {} for {} at {} needs attention. Inspect get-hired apply show {} and use apply prepare {} after correcting answers or browser errors.", app.id, opp.title, opp.company, app.id, app.id), buttons: vec![], metadata: None }).await
+        }
+    }
+
+    async fn deliver_pending_reviews(&self, profile: &UserProfile, report: &mut PipelineReport) {
+        if self.channel.is_none() || self.is_paused() {
+            return;
+        }
+        for status in [
+            DraftStatus::PendingApproval,
+            DraftStatus::Edited,
+            DraftStatus::Generated,
+        ] {
+            if let Ok(drafts) =
+                DraftRepo::unnotified(self.db.pool(), status, self.dry_run, 100).await
+            {
+                for draft in drafts {
+                    let result = async {
+                        let row = OpportunityRepo::get_by_id(
+                            self.db.pool(),
+                            &draft.opportunity_id.to_string(),
+                        )
+                        .await?;
+                        let opp = OpportunityRepo::row_to_domain(&row)?;
+                        let contact = ContactRepo::for_opportunity(self.db.pool(), &row.id)
+                            .await?
+                            .into_iter()
+                            .find(|c| c.id == draft.contact_id)
+                            .ok_or_else(|| anyhow::anyhow!("Draft recipient missing"))?;
+                        let claims = lookup_evidence_claims(profile, &draft.evidence_refs);
+                        let card = format_draft_approval_card(
+                            &draft,
+                            &opp,
+                            &contact,
+                            &claims,
+                            &[],
+                            self.dry_run,
+                        );
+                        self.send_review(
+                            &format!(
+                                "review:d:{}:{}:{}",
+                                draft.id,
+                                draft.review_token(),
+                                self.dry_run
+                            ),
+                            card,
+                        )
+                        .await
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        report
+                            .errors
+                            .push(format!("Pending draft notification: {error}"));
+                    }
+                }
+            }
+        }
+        for status in [ApplicationStatus::Filling, ApplicationStatus::Failed] {
+            if let Ok(apps) = ApplicationRepo::attention_queue(self.db.pool(), status, 100).await {
+                for app in apps {
+                    let result = async {
+                        let row = OpportunityRepo::get_by_id(
+                            self.db.pool(),
+                            &app.opportunity_id.to_string(),
+                        )
+                        .await?;
+                        let opp = OpportunityRepo::row_to_domain(&row)?;
+                        self.send_application_pause(&app, &opp).await
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        report
+                            .errors
+                            .push(format!("Application attention notification: {error}"));
+                    }
+                }
+            }
+        }
+        if let Ok(apps) = ApplicationRepo::unnotified(
+            self.db.pool(),
+            ApplicationStatus::PendingApproval,
+            self.dry_run,
+            100,
+        )
+        .await
+        {
+            for app in apps {
+                let result = async {
+                    let row =
+                        OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string())
+                            .await?;
+                    let opp = OpportunityRepo::row_to_domain(&row)?;
+                    self.send_review(
+                        &format!("review:a:{}:{}", app.id, self.dry_run),
+                        format_application_approval_card(&app, &opp, &[], self.dry_run),
+                    )
+                    .await
+                }
+                .await;
+                if let Err(error) = result {
+                    report
+                        .errors
+                        .push(format!("Pending application notification: {error}"));
                 }
             }
         }
@@ -1522,10 +1956,11 @@ impl Pipeline {
         let total_replies = SentMessageRepo::count_replies(self.db.pool())
             .await
             .unwrap_or(0);
-        let pending_approvals = DraftRepo::by_status(self.db.pool(), DraftStatus::PendingApproval, 100)
-            .await
-            .map(|v| v.len())
-            .unwrap_or(0);
+        let pending_approvals =
+            DraftRepo::by_status(self.db.pool(), DraftStatus::PendingApproval, 100)
+                .await
+                .map(|v| v.len())
+                .unwrap_or(0);
         let scheduled_followups = FollowupRepo::recent(self.db.pool(), 100)
             .await
             .map(|v| v.into_iter().filter(|f| f.status == "scheduled").count())
@@ -1600,7 +2035,30 @@ impl Pipeline {
         approver: &str,
         channel_name: &str,
     ) -> anyhow::Result<String> {
+        self.approve_draft_revision(draft_id, approver, channel_name, None)
+            .await
+    }
+
+    async fn approve_draft_revision(
+        &self,
+        draft_id: &str,
+        approver: &str,
+        channel_name: &str,
+        expected_revision: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let _action = self.action_lock.lock().await;
         let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
+        if let Some(expected) = expected_revision {
+            anyhow::ensure!(
+                draft.review_token() == expected,
+                "This approval card is stale; review the latest edited draft"
+            );
+        } else if channel_name == "telegram" {
+            anyhow::ensure!(
+                draft.status != DraftStatus::Edited,
+                "Edited drafts require the latest approval card"
+            );
+        }
         if draft.status == DraftStatus::Sent || draft.status == DraftStatus::Skipped {
             return Ok(format!(
                 "Draft {} is already in status {:?}",
@@ -1619,9 +2077,24 @@ impl Pipeline {
             .ok_or_else(|| anyhow::anyhow!("Contact {} not found", draft.contact_id))?;
         let profile = ProfileRepo::load(self.db.pool())
             .await?
-            .unwrap_or_else(|| UserProfile::new("Candidate", "candidate@example.com"));
+            .ok_or_else(|| anyhow::anyhow!("Ingest a profile before approving outreach"))?;
 
-        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "approve", None).await?;
+        if !self.dry_run
+            && get_hired_store::repos::ActionRepo::get(self.db.pool(), draft_id)
+                .await?
+                .and_then(|a| a.receipt)
+                .is_none()
+            && self
+                .email_sender
+                .as_ref()
+                .is_some_and(|sender| !sender.is_mock())
+        {
+            if let Some(drafter) = &self.drafter {
+                drafter.verify_existing(&draft, &profile).await?;
+            }
+        }
+        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "approve", None)
+            .await?;
         self.execute_approved_draft(
             &draft,
             &opp,
@@ -1658,6 +2131,9 @@ impl Pipeline {
                     "No EmailSender configured (configure Gmail OAuth or run with --faux)"
                 )
             })?;
+            if !self.dry_run && !sender.is_mock() {
+                anyhow::ensure!(get_hired_outreach::dossier::has_email_provenance(contact), "Contact email lacks observed source provenance; research or correct the contact before sending");
+            }
             let to_email = contact.email.as_deref().ok_or_else(|| {
                 anyhow::anyhow!("Contact '{}' has no email address", contact.name)
             })?;
@@ -1668,18 +2144,18 @@ impl Pipeline {
                 .map(|h| h.starts_with("Follow-up"))
                 .unwrap_or(false);
             let existing_thread = if is_followup {
-                SentMessageRepo::recent(self.db.pool(), 200)
+                SentMessageRepo::thread_for_contact(self.db.pool(), &opp_id_str, &contact_id_str)
                     .await?
-                    .into_iter()
-                    .find(|m| m.opportunity_id == opp_id_str && m.contact_id == contact_id_str)
-                    .and_then(|m| m.gmail_thread_id)
             } else {
                 None
             };
 
             if existing_thread.is_none()
-                && SentMessageRepo::has_contacted(self.db.pool(), &contact_id_str, to_email)
+                && get_hired_store::repos::ActionRepo::get(self.db.pool(), &draft_id_str)
                     .await?
+                    .and_then(|a| a.receipt)
+                    .is_none()
+                && SentMessageRepo::has_contacted(self.db.pool(), &contact_id_str, to_email).await?
             {
                 anyhow::bail!(
                     "Refusing repeat cold contact to {} ({})",
@@ -1689,8 +2165,7 @@ impl Pipeline {
             }
 
             if !self.dry_run {
-                let sent_today =
-                    DailyStatsRepo::get_today(self.db.pool(), "emails_sent").await?;
+                let sent_today = DailyStatsRepo::get_today(self.db.pool(), "emails_sent").await?;
                 if sent_today >= self.safety.daily_email_cap as i64 {
                     anyhow::bail!(
                         "Daily email cap ({}) reached; try again tomorrow",
@@ -1699,6 +2174,12 @@ impl Pipeline {
                 }
             }
 
+            if let Some(thread) = &existing_thread {
+                anyhow::ensure!(
+                    !sender.check_thread_replies(thread).await?.replied,
+                    "A reply arrived; follow-up delivery cancelled"
+                );
+            }
             let from_email = self
                 .sender_email
                 .clone()
@@ -1714,8 +2195,53 @@ impl Pipeline {
                 thread_id: existing_thread.clone(),
             };
 
+            let payload_json = serde_json::to_string(&payload)?;
             let approved = self.approval_gate.read().await.mint(payload, decision)?;
-            let receipt = sender.send_email(approved).await?;
+            let receipt = if self.dry_run {
+                sender.send_email(approved).await?
+            } else if let Some(action) =
+                get_hired_store::repos::ActionRepo::get(self.db.pool(), &draft_id_str).await?
+            {
+                let saved = action.receipt.ok_or_else(|| anyhow::anyhow!("Delivery outcome is unknown for {draft_id_str}; inspect Gmail, then use actions reconcile or actions retry after confirming no delivery"))?;
+                serde_json::from_str(&saved)?
+            } else {
+                let recipient_key = if is_followup {
+                    None
+                } else {
+                    Some(to_email.trim().to_lowercase())
+                };
+                anyhow::ensure!(
+                    get_hired_store::repos::ActionRepo::claim_capped(
+                        self.db.pool(),
+                        &draft_id_str,
+                        recipient_key.as_deref(),
+                        &payload_json,
+                        self.safety.daily_email_cap,
+                        false
+                    )
+                    .await?,
+                    "Another delivery to this recipient is already recorded or in progress"
+                );
+                let receipt = sender.send_email(approved).await?;
+                get_hired_store::repos::ActionRepo::receipt(
+                    self.db.pool(),
+                    &draft_id_str,
+                    &serde_json::to_string(&receipt)?,
+                )
+                .await?;
+                receipt
+            };
+            if receipt.dry_run {
+                DailyStatsRepo::increment_today(self.db.pool(), "emails_dry_run", 1).await?;
+                AuditRepo::log(
+                    self.db.pool(),
+                    "message_dry_run",
+                    Some(&opp_id_str),
+                    Some(&serde_json::json!({"draft_id": draft_id_str})),
+                )
+                .await?;
+                return Ok(());
+            }
 
             if !is_followup {
                 SentMessageRepo::record_sent(
@@ -1752,12 +2278,14 @@ impl Pipeline {
 
             if next_fu_num <= self.safety.max_followups as i32 {
                 let orig_draft_id = if is_followup {
-                    SentMessageRepo::recent(self.db.pool(), 200)
-                        .await?
-                        .into_iter()
-                        .find(|m| m.opportunity_id == opp_id_str && m.contact_id == contact_id_str)
-                        .map(|m| m.draft_id)
-                        .unwrap_or_else(|| draft_id_str.clone())
+                    SentMessageRepo::original_for_contact(
+                        self.db.pool(),
+                        &opp_id_str,
+                        &contact_id_str,
+                    )
+                    .await?
+                    .map(|m| m.draft_id)
+                    .unwrap_or_else(|| draft_id_str.clone())
                 } else {
                     draft_id_str.clone()
                 };
@@ -1786,7 +2314,7 @@ impl Pipeline {
                 .await;
             }
         } else {
-            anyhow::bail!("DM delivery is not implemented; copy the draft for manual sending. It has not been marked sent.");
+            anyhow::bail!("Social delivery requires a manual handoff. Run drafts handoff ID, send the reviewed message in the platform, then record it with drafts complete ID --receipt NOTE.");
         }
 
         DraftRepo::update_status(self.db.pool(), &draft_id_str, DraftStatus::Sent).await?;
@@ -1813,10 +2341,123 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Export exact reviewed recipient/message for manual social-platform delivery.
+    pub async fn draft_handoff(&self, draft_id: &str) -> anyhow::Result<serde_json::Value> {
+        let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
+        anyhow::ensure!(
+            draft.channel != MessageChannel::Email,
+            "Email drafts use approve with Gmail"
+        );
+        let contacts =
+            ContactRepo::for_opportunity(self.db.pool(), &draft.opportunity_id.to_string()).await?;
+        let contact = contacts
+            .into_iter()
+            .find(|c| c.id == draft.contact_id)
+            .ok_or_else(|| anyhow::anyhow!("Draft contact missing"))?;
+        let recipient = match draft.channel {
+            MessageChannel::LinkedIn => contact.linkedin,
+            MessageChannel::Twitter => contact.twitter,
+            _ => None,
+        };
+        Ok(
+            serde_json::json!({"draft_id": draft.id, "channel": draft.channel, "recipient": recipient, "name": contact.name, "body": draft.body, "instructions": "Review the recipient and message, send in the platform yourself, then run drafts complete ID --receipt URL_OR_NOTE"}),
+        )
+    }
+
+    pub async fn complete_manual_draft(&self, draft_id: &str, receipt: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !receipt.trim().is_empty(),
+            "A manual delivery receipt or note is required"
+        );
+        let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
+        anyhow::ensure!(
+            draft.channel != MessageChannel::Email && draft.status != DraftStatus::Skipped,
+            "Only pending manual DM drafts can be completed"
+        );
+        DraftRepo::update_status(self.db.pool(), draft_id, DraftStatus::Sent).await?;
+        AuditRepo::log(self.db.pool(), "manual_dm_delivery_reported", Some(&draft.opportunity_id.to_string()), Some(&serde_json::json!({"draft_id":draft_id,"receipt":receipt,"verification":"operator_reported"}))).await?;
+        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "approve", None)
+            .await?;
+        Ok(())
+    }
+
+    /// Replace a stale draft with freshly verified text and evidence under a new approval ID.
+    pub async fn regenerate_draft(&self, draft_id: &str) -> anyhow::Result<String> {
+        let _action = self.action_lock.lock().await;
+        let old = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
+        anyhow::ensure!(
+            !matches!(old.status, DraftStatus::Sent | DraftStatus::Skipped),
+            "Only pending drafts can be regenerated"
+        );
+        anyhow::ensure!(
+            get_hired_store::repos::ActionRepo::get(self.db.pool(), draft_id)
+                .await?
+                .is_none(),
+            "A delivery intent exists; reconcile it before replacing this draft"
+        );
+        let profile = ProfileRepo::load(self.db.pool())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Ingest a profile first"))?;
+        let row =
+            OpportunityRepo::get_by_id(self.db.pool(), &old.opportunity_id.to_string()).await?;
+        let opp = OpportunityRepo::row_to_domain(&row)?;
+        let contact = ContactRepo::for_opportunity(self.db.pool(), &row.id)
+            .await?
+            .into_iter()
+            .find(|c| c.id == old.contact_id)
+            .ok_or_else(|| anyhow::anyhow!("Draft contact missing"))?;
+        let dossier = DossierRepo::get_by_opportunity(self.db.pool(), &row.id).await?;
+        let drafter = self
+            .drafter
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No drafting provider configured"))?;
+        let mut generated = drafter
+            .draft_and_verify(&opp, dossier.as_ref(), &contact, &profile, old.channel)
+            .await?;
+        if old
+            .hook
+            .as_deref()
+            .is_some_and(|h| h.starts_with("Follow-up"))
+        {
+            generated.draft.hook = old.hook;
+        }
+        DraftRepo::replace_pending(self.db.pool(), draft_id, &generated.draft).await?;
+        AuditRepo::log(
+            self.db.pool(),
+            "draft_regenerated",
+            Some(&row.id),
+            Some(&serde_json::json!({"previous_draft_id":draft_id,"draft_id":generated.draft.id})),
+        )
+        .await?;
+        let claims = lookup_evidence_claims(&profile, &generated.draft.evidence_refs);
+        self.send_review(
+            &format!(
+                "review:d:{}:{}:{}",
+                generated.draft.id,
+                generated.draft.review_token(),
+                self.dry_run
+            ),
+            format_draft_approval_card(
+                &generated.draft,
+                &opp,
+                &contact,
+                &claims,
+                &[],
+                self.dry_run,
+            ),
+        )
+        .await?;
+        Ok(generated.draft.id.to_string())
+    }
+
     /// Update a draft's body after user edit and re-send the approval card.
     pub async fn edit_draft(&self, draft_id: &str, new_body: &str) -> anyhow::Result<()> {
+        let _action = self.action_lock.lock().await;
         let current = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
-        anyhow::ensure!(!matches!(current.status, DraftStatus::Sent | DraftStatus::Skipped), "Only pending drafts can be edited");
+        anyhow::ensure!(
+            !matches!(current.status, DraftStatus::Sent | DraftStatus::Skipped),
+            "Only pending drafts can be edited"
+        );
         DraftRepo::update_body_and_status(
             self.db.pool(),
             draft_id,
@@ -1847,18 +2488,27 @@ impl Pipeline {
         )
         .await;
 
-        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "edit", Some(new_body)).await?;
-        if let Some(ref ch) = self.channel {
+        self.record_choice(
+            draft_id,
+            &draft.opportunity_id.to_string(),
+            "edit",
+            Some(new_body),
+        )
+        .await?;
+        if self.channel.is_some() {
             let claims = lookup_evidence_claims(&profile, &draft.evidence_refs);
-            let card = format_draft_approval_card(
-                &draft,
-                &opp,
-                &contact,
-                &claims,
-                &[],
-                self.dry_run,
-            );
-            ch.send(card).await?;
+            let card =
+                format_draft_approval_card(&draft, &opp, &contact, &claims, &[], self.dry_run);
+            self.send_review(
+                &format!(
+                    "review:d:{}:{}:{}",
+                    draft.id,
+                    draft.review_token(),
+                    self.dry_run
+                ),
+                card,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -1866,15 +2516,13 @@ impl Pipeline {
     /// Skip a pending draft and mark its opportunity skipped.
     pub async fn skip_draft(&self, draft_id: &str) -> anyhow::Result<()> {
         let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
-        anyhow::ensure!(draft.status != DraftStatus::Sent, "Cannot skip a sent draft");
-        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "skip", None).await?;
+        anyhow::ensure!(
+            draft.status != DraftStatus::Sent,
+            "Cannot skip a sent draft"
+        );
+        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "skip", None)
+            .await?;
         DraftRepo::update_status(self.db.pool(), draft_id, DraftStatus::Skipped).await?;
-        OpportunityRepo::update_stage(
-            self.db.pool(),
-            &draft.opportunity_id.to_string(),
-            OpportunityStage::Skipped,
-        )
-        .await?;
         let _ = AuditRepo::log(
             self.db.pool(),
             "draft_skipped",
@@ -1913,8 +2561,14 @@ impl Pipeline {
                             }
                         }
                     } else {
-                        let draft_id = raw.strip_prefix("approve:").unwrap_or(raw).trim();
-                        match self.approve_draft(draft_id, &inbound.from, "telegram").await {
+                        let data = raw.strip_prefix("approve:").unwrap_or(raw).trim();
+                        let (draft_id, revision) = data
+                            .split_once(':')
+                            .map_or((data, None), |(id, revision)| (id, Some(revision)));
+                        match self
+                            .approve_draft_revision(draft_id, &inbound.from, "telegram", revision)
+                            .await
+                        {
                             Ok(msg) => self.reply_status(&msg).await,
                             Err(e) => self.reply_status(&format!("Approve failed: {}", e)).await,
                         }
@@ -1950,6 +2604,14 @@ impl Pipeline {
                     }
                 }
             }
+            InboundKind::Command(ref cmd) if cmd.starts_with("manual_dm:") => {
+                if let Some(id) = cmd.strip_prefix("manual_dm:") {
+                    match self.draft_handoff(id).await {
+                        Ok(value) => self.reply_status(&format!("Send this reviewed message in the recipient's platform, then record delivery with CLI: get-hired drafts complete {} --receipt DELIVERY_NOTE\n{}", id, value)).await,
+                        Err(error) => self.reply_status(&error.to_string()).await,
+                    }
+                }
+            }
             InboundKind::Command(ref cmd) if cmd == "answer" => {
                 if let Some(raw) = inbound.data.as_deref() {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
@@ -1967,8 +2629,10 @@ impl Pipeline {
                                 .await
                             {
                                 Ok(()) => {
-                                    self.reply_status("Saved answer to Answer Bank & resumed application.")
-                                        .await
+                                    self.reply_status(
+                                        "Saved answer to Answer Bank & resumed application.",
+                                    )
+                                    .await
                                 }
                                 Err(e) => {
                                     self.reply_status(&format!("Answer resume error: {}", e))
@@ -2079,7 +2743,9 @@ async fn select_contact_and_channel(
     db: &Database,
     contacts: &[Contact],
 ) -> Option<(Contact, MessageChannel)> {
-    for c in contacts {
+    let mut ranked: Vec<&Contact> = contacts.iter().collect();
+    ranked.sort_by_key(|c| !get_hired_outreach::dossier::has_email_provenance(c));
+    for c in ranked {
         if let Some(ref email) = c.email {
             if !email.trim().is_empty()
                 && !SentMessageRepo::has_contacted(db.pool(), &c.id.to_string(), email)
@@ -2117,9 +2783,7 @@ fn lookup_evidence_claims(profile: &UserProfile, refs: &[Id]) -> Vec<String> {
 async fn is_retry_eligible(db: &Database, opp_id: &str, max_retries: i32) -> bool {
     match PipelineStateRepo::get(db.pool(), opp_id).await {
         Ok(Some(state)) => {
-            if state.retry_count >= max_retries {
-                return false;
-            }
+            let _ = max_retries; // Retries continue with capped backoff after transient outages.
             if let Some(ref next_at) = state.next_retry_at {
                 if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(next_at) {
                     return dt.with_timezone(&Utc) <= Utc::now();
@@ -2138,7 +2802,7 @@ async fn record_retry_failure(db: &Database, opp_id: &str, stage: &str, err: &st
         .flatten()
         .map(|s| s.retry_count)
         .unwrap_or(0);
-    let next_count = prev + 1;
+    let next_count = prev.saturating_add(1);
     let backoff_secs = 60i64 * (1i64 << next_count.min(6));
     let next_at = (Utc::now() + Duration::seconds(backoff_secs)).to_rfc3339();
     let _ = PipelineStateRepo::upsert(
@@ -2167,28 +2831,71 @@ mod tests {
     async fn learned_scores_respect_exclusions_and_disable_switch() {
         let db = Database::in_memory().await.unwrap();
         let mut profile = UserProfile::new("Ada", "ada@example.com");
-        profile.preferences.excluded_companies.push("Excluded".into());
+        profile
+            .preferences
+            .excluded_companies
+            .push("Excluded".into());
         ProfileRepo::save(db.pool(), &profile).await.unwrap();
         let llm = Arc::new(FauxProvider::new());
-        let mut pipeline = Pipeline::new(db.clone(), vec![], OpportunityScorer::new(llm.clone()),
-            DossierResearcher::offline(llm.clone()).unwrap(), HookRegistry::new(), None, true);
-        let opts = RunOptions { run_discover: false, run_score: true, run_research: false,
-            send_digest: false, ..Default::default() };
-        for (company, enabled, expected) in [("Acme", true, 0.73), ("Excluded", true, 0.0), ("Disabled", false, 0.7)] {
+        let mut pipeline = Pipeline::new(
+            db.clone(),
+            vec![],
+            OpportunityScorer::new(llm.clone()),
+            DossierResearcher::offline(llm.clone()).unwrap(),
+            HookRegistry::new(),
+            None,
+            true,
+        );
+        let opts = RunOptions {
+            run_discover: false,
+            run_score: true,
+            run_research: false,
+            send_digest: false,
+            ..Default::default()
+        };
+        for (company, enabled, expected) in [
+            ("Acme", true, 0.73),
+            ("Excluded", true, 0.0),
+            ("Disabled", false, 0.7),
+        ] {
             let opp = Opportunity::new("Engineer", company, SourceKind::YcDirectory);
             OpportunityRepo::insert(db.pool(), &opp).await.unwrap();
-            get_hired_store::repos::LearningRepo::record(db.pool(), &profile.id.to_string(),
-                &format!("explicit:{}", opp.id), &opp.id.to_string(), "prefer", None).await.unwrap();
-            if company != "Excluded" { llm.queue_response(r#"{"score":0.7,"reasons":[]}"#); }
+            get_hired_store::repos::LearningRepo::record(
+                db.pool(),
+                &profile.id.to_string(),
+                &format!("explicit:{}", opp.id),
+                &opp.id.to_string(),
+                "prefer",
+                None,
+            )
+            .await
+            .unwrap();
+            if company != "Excluded" {
+                llm.queue_response(r#"{"score":0.7,"reasons":[]}"#);
+            }
             pipeline.learning_enabled = enabled;
             let report = pipeline.run_once(&opts).await.unwrap();
             assert!(report.errors.is_empty(), "{:?}", report.errors);
-            let row = OpportunityRepo::get_by_id(db.pool(), &opp.id.to_string()).await.unwrap();
+            let row = OpportunityRepo::get_by_id(db.pool(), &opp.id.to_string())
+                .await
+                .unwrap();
             assert!((row.score.unwrap() - expected).abs() < 1e-9);
         }
-        let before = get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string()).await.unwrap().len();
-        pipeline.record_choice("ignored", "missing", "skip", None).await.unwrap();
-        assert_eq!(get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string()).await.unwrap().len(), before);
+        let before = get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string())
+            .await
+            .unwrap()
+            .len();
+        pipeline
+            .record_choice("ignored", "missing", "skip", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string())
+                .await
+                .unwrap()
+                .len(),
+            before
+        );
     }
 
     #[tokio::test]
@@ -2312,6 +3019,9 @@ mod tests {
         profile.build_evidence_bank();
         let ev_id = profile.evidence_bank.entries[0].id;
         ProfileRepo::save(db.pool(), &profile).await.unwrap();
+        get_hired_store::repos::EvidenceRepo::replace_bank(db.pool(), &profile.evidence_bank)
+            .await
+            .unwrap();
 
         let llm = Arc::new(FauxProvider::new());
         llm.queue_responses(vec![
@@ -2374,7 +3084,7 @@ mod tests {
         };
 
         let report = pipeline.run_once(&opts).await.unwrap();
-        assert_eq!(report.drafts_generated, 1);
+        assert_eq!(report.drafts_generated, 1, "{:?}", report.errors);
         assert_eq!(report.auto_sent, 0);
         assert!(mock_email.sent_emails().is_empty());
 
@@ -2395,7 +3105,10 @@ mod tests {
             .await;
 
         assert_eq!(mock_email.sent_emails().len(), 1);
-        let feedback = get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string()).await.unwrap();
+        let feedback =
+            get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string())
+                .await
+                .unwrap();
         assert_eq!(feedback.len(), 1);
         assert_eq!(feedback[0].choice, "approve");
         assert_eq!(mock_email.sent_emails()[0].to, "elena@pulsestream.example");
@@ -2404,10 +3117,18 @@ mod tests {
         dm.channel = MessageChannel::LinkedIn;
         dm.status = DraftStatus::PendingApproval;
         DraftRepo::insert(db.pool(), &dm).await.unwrap();
-        assert!(pipeline.approve_draft(&dm.id.to_string(), "user", "cli").await.is_err());
-        assert_eq!(DraftRepo::get_by_id(db.pool(), &dm.id.to_string()).await.unwrap().status, DraftStatus::PendingApproval);
+        assert!(pipeline
+            .approve_draft(&dm.id.to_string(), "user", "cli")
+            .await
+            .is_err());
+        assert_eq!(
+            DraftRepo::get_by_id(db.pool(), &dm.id.to_string())
+                .await
+                .unwrap()
+                .status,
+            DraftStatus::PendingApproval
+        );
         assert_eq!(mock_email.sent_emails().len(), 1);
-
 
         let followups = FollowupRepo::recent(db.pool(), 10).await.unwrap();
         assert_eq!(followups.len(), 1);
@@ -2448,7 +3169,8 @@ mod tests {
         profile.build_evidence_bank();
         ProfileRepo::save(db.pool(), &profile).await.unwrap();
 
-        let mut gh_opp = Opportunity::new("Rust Systems Engineer", "Stripe", SourceKind::Greenhouse);
+        let mut gh_opp =
+            Opportunity::new("Rust Systems Engineer", "Stripe", SourceKind::Greenhouse);
         gh_opp.url = Some("https://boards.greenhouse.io/stripe/jobs/999".to_string());
         gh_opp.stage = OpportunityStage::Researched;
         gh_opp.score = Some(0.95);
@@ -2493,7 +3215,11 @@ mod tests {
             },
             vec!["greenhouse".to_string()],
         )
-        .with_apply(mock_driver.clone(), llm, shot_dir.to_string_lossy().to_string());
+        .with_apply(
+            mock_driver.clone(),
+            llm,
+            shot_dir.to_string_lossy().to_string(),
+        );
 
         let opts = RunOptions {
             run_discover: false,
@@ -2535,7 +3261,9 @@ mod tests {
             .await;
 
         assert_eq!(AnswerBankRepo::all(db.pool()).await.unwrap().len(), 1);
-        let filled_app = ApplicationRepo::get_by_id(db.pool(), &app_id).await.unwrap();
+        let filled_app = ApplicationRepo::get_by_id(db.pool(), &app_id)
+            .await
+            .unwrap();
         assert_eq!(filled_app.status, ApplicationStatus::PendingApproval);
         let shot = filled_app.screenshot_path.as_deref().unwrap();
         assert!(std::path::Path::new(shot).exists());
@@ -2556,7 +3284,9 @@ mod tests {
             mock_driver.submitted_selectors(),
             vec!["#submit_app".to_string()]
         );
-        let final_app = ApplicationRepo::get_by_id(db.pool(), &app_id).await.unwrap();
+        let final_app = ApplicationRepo::get_by_id(db.pool(), &app_id)
+            .await
+            .unwrap();
         assert_eq!(final_app.status, ApplicationStatus::Submitted);
 
         let _ = std::fs::remove_dir_all(shot_dir);

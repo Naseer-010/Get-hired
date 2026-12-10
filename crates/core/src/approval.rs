@@ -79,14 +79,9 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Approved<T> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ApprovalDecision {
     /// Explicit approval from a human operator (Telegram inline button or CLI).
-    Human {
-        approver: String,
-        channel: String,
-    },
+    Human { approver: String, channel: String },
     /// Automatic approval permitted only for explicitly opted-in sources.
-    AutoOptIn {
-        source: String,
-    },
+    AutoOptIn { source: String },
 }
 
 /// Enforces human-in-the-loop and opt-in auto-submit rules before minting [`Approved<T>`].

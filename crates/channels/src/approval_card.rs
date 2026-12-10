@@ -17,7 +17,11 @@ pub fn format_draft_approval_card(
     dry_run: bool,
 ) -> Outbound {
     let is_email = draft.channel == MessageChannel::Email;
-    let mode_badge = if dry_run { "<code>[DRY-RUN]</code> " } else { "" };
+    let mode_badge = if dry_run {
+        "<code>[DRY-RUN]</code> "
+    } else {
+        ""
+    };
     let header = if is_email {
         format!("<b>Email Draft Ready</b> {}", mode_badge)
     } else {
@@ -87,7 +91,7 @@ pub fn format_draft_approval_card(
     let approve_label = if is_email {
         "Approve & Send"
     } else {
-        "Mark Sent"
+        "Manual delivery help"
     };
 
     Outbound {
@@ -96,7 +100,11 @@ pub fn format_draft_approval_card(
         buttons: vec![
             InlineButton {
                 label: approve_label.to_string(),
-                callback_data: format!("approve:{}", id_str),
+                callback_data: if is_email {
+                    format!("approve:{}:{}", id_str, draft.review_token())
+                } else {
+                    format!("manual_dm:{}", id_str)
+                },
             },
             InlineButton {
                 label: "Edit".to_string(),
@@ -121,7 +129,11 @@ pub fn format_application_approval_card(
     coach_tips: &[String],
     dry_run: bool,
 ) -> Outbound {
-    let badge = if dry_run { "<code>[DRY-RUN]</code> " } else { "" };
+    let badge = if dry_run {
+        "<code>[DRY-RUN]</code> "
+    } else {
+        ""
+    };
     let mut text = format!(
         "<b>Application Filled ({})</b> {}\n<b>Company:</b> {} — {}\n",
         escape_html(&app.platform.to_string()),
@@ -130,7 +142,10 @@ pub fn format_application_approval_card(
         escape_html(&opp.title),
     );
     if let Some(ref url) = opp.url {
-        text.push_str(&format!("<a href=\"{}\">Job posting</a>\n", escape_html(url)));
+        text.push_str(&format!(
+            "<a href=\"{}\">Job posting</a>\n",
+            escape_html(url)
+        ));
     }
 
     if let Some(serde_json::Value::Object(map)) = &app.form_data {
@@ -148,7 +163,11 @@ pub fn format_application_approval_card(
                 } else {
                     val_str.to_string()
                 };
-                text.push_str(&format!("• <b>{}:</b> {}\n", escape_html(k), escape_html(&short)));
+                text.push_str(&format!(
+                    "• <b>{}:</b> {}\n",
+                    escape_html(k),
+                    escape_html(&short)
+                ));
             }
         }
     }

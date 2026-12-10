@@ -252,6 +252,22 @@ fn default_draft_status() -> DraftStatus {
     DraftStatus::Generated
 }
 
+impl Draft {
+    /// Short content revision fits Telegram's 64-byte callback limit.
+    pub fn review_token(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(
+            self.contact_id,
+            self.channel,
+            &self.subject,
+            &self.body,
+            &self.evidence_refs,
+        ))
+        .expect("draft serializes");
+        format!("{:x}", Sha256::digest(data))[..16].to_string()
+    }
+}
+
 /// Status of a drafted message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

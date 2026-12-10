@@ -63,7 +63,11 @@ pub fn format_digest_with_status(
 
     let header = format!(
         "<b>get-hired Daily Digest</b> {}\n<i>{} high-signal opportunities</i>\n",
-        if dry_run { "<code>[DRY-RUN]</code>" } else { "" },
+        if dry_run {
+            "<code>[DRY-RUN]</code>"
+        } else {
+            ""
+        },
         items.len()
     );
 
@@ -222,7 +226,11 @@ mod tests {
 
     #[test]
     fn test_format_digest_messages_escapes_html_and_respects_size() {
-        let mut opp = Opportunity::new("Rust <Systems> Engineer", "Acme & Co", SourceKind::YcDirectory);
+        let mut opp = Opportunity::new(
+            "Rust <Systems> Engineer",
+            "Acme & Co",
+            SourceKind::YcDirectory,
+        );
         opp.score = Some(0.92);
         opp.score_reasons = vec!["Strong Rust fit".to_string()];
         opp.url = Some("https://acme.example".to_string());

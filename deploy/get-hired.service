@@ -1,0 +1,20 @@
+[Unit]
+Description=get-hired career agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/target/release/get-hired --config @CONFIG@ serve --foreground
+Restart=always
+RestartSec=15
+TimeoutStopSec=30
+KillMode=control-group
+UMask=0077
+Environment=RUST_LOG=info
+EnvironmentFile=-%h/.config/get-hired/environment
+
+[Install]
+WantedBy=default.target

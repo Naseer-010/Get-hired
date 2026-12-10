@@ -62,10 +62,7 @@ impl TelegramChannel {
     /// Verify connectivity via Telegram `getMe` and return the bot's `@username`.
     pub async fn verify_connection(&self) -> anyhow::Result<String> {
         let me = self.bot.get_me().await?;
-        Ok(me
-            .username
-            .clone()
-            .unwrap_or_else(|| me.first_name.clone()))
+        Ok(me.username.clone().unwrap_or_else(|| me.first_name.clone()))
     }
 
     /// Start background long-polling for Telegram messages and callback button clicks.
@@ -82,29 +79,37 @@ impl TelegramChannel {
             let msg_q = pending_q.clone();
             let msg_tx = tx.clone();
 
-            let handler = dptree::entry()
-                .branch(Update::filter_message().endpoint(
-                    move |bot: Bot, msg: Message| {
-                        let authorized_chat = msg_auth.clone();
-                        let pending_edit = msg_edit.clone();
-                        let pending_q = msg_q.clone();
-                        let tx = msg_tx.clone();
-                        async move {
-                            handle_message(bot, msg, authorized_chat, pending_edit, pending_q, tx)
+            let handler =
+                dptree::entry()
+                    .branch(
+                        Update::filter_message().endpoint(move |bot: Bot, msg: Message| {
+                            let authorized_chat = msg_auth.clone();
+                            let pending_edit = msg_edit.clone();
+                            let pending_q = msg_q.clone();
+                            let tx = msg_tx.clone();
+                            async move {
+                                handle_message(
+                                    bot,
+                                    msg,
+                                    authorized_chat,
+                                    pending_edit,
+                                    pending_q,
+                                    tx,
+                                )
                                 .await
-                        }
-                    },
-                ))
-                .branch(Update::filter_callback_query().endpoint(
-                    move |bot: Bot, q: CallbackQuery| {
-                        let authorized_chat = authorized_chat.clone();
-                        let pending_edit = pending_edit.clone();
-                        let tx = tx.clone();
-                        async move {
-                            handle_callback(bot, q, authorized_chat, pending_edit, tx).await
-                        }
-                    },
-                ));
+                            }
+                        }),
+                    )
+                    .branch(Update::filter_callback_query().endpoint(
+                        move |bot: Bot, q: CallbackQuery| {
+                            let authorized_chat = authorized_chat.clone();
+                            let pending_edit = pending_edit.clone();
+                            let tx = tx.clone();
+                            async move {
+                                handle_callback(bot, q, authorized_chat, pending_edit, tx).await
+                            }
+                        },
+                    ));
 
             info!("Starting Telegram long-polling dispatcher");
             Dispatcher::builder(bot, handler).build().dispatch().await;
@@ -173,7 +178,8 @@ async fn handle_message(
     if text.starts_with("/cancel") {
         *pending_edit.write().await = None;
         *pending_q.write().await = None;
-        bot.send_message(msg.chat.id, "Cancelled pending action.").await?;
+        bot.send_message(msg.chat.id, "Cancelled pending action.")
+            .await?;
         return Ok(());
     }
 
@@ -269,14 +275,26 @@ fn parse_inbound_text(text: &str, chat_id: i64) -> Inbound {
         "/skip" if !rest.is_empty() => (InboundKind::Skip, Some(format!("skip:{}", rest))),
         "/edit" if !rest.is_empty() => {
             if let Some((id, body)) = rest.split_once(char::is_whitespace) {
-                (InboundKind::Edit, Some(format!("{}\n{}", id.trim(), body.trim())))
+                (
+                    InboundKind::Edit,
+                    Some(format!("{}\n{}", id.trim(), body.trim())),
+                )
             } else {
                 (InboundKind::Text, Some(text.to_string()))
             }
         }
-        "/status" => (InboundKind::Command("status".to_string()), Some(text.to_string())),
-        "/digest" => (InboundKind::Command("digest".to_string()), Some(text.to_string())),
-        "/run" => (InboundKind::Command("run".to_string()), Some(text.to_string())),
+        "/status" => (
+            InboundKind::Command("status".to_string()),
+            Some(text.to_string()),
+        ),
+        "/digest" => (
+            InboundKind::Command("digest".to_string()),
+            Some(text.to_string()),
+        ),
+        "/run" => (
+            InboundKind::Command("run".to_string()),
+            Some(text.to_string()),
+        ),
         other if other.starts_with('/') => (
             InboundKind::Command(other.trim_start_matches('/').to_string()),
             Some(text.to_string()),

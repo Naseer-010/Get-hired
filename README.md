@@ -1,867 +1,416 @@
 # get-hired
 
-An open-source, self-hostable Rust harness for an always-on career agent. Configure your profile, goals, sources, and model once; the agent is intended to keep finding relevant work, understanding your evolving experience, and preparing applications and outreach for your approval.
+**A self-hosted, always-on career agent with a Rust harness, persistent memory, and human approval for external actions.**
 
-> **Status:** Early implementation with a working scheduled job-search pipeline, 10 Rust workspace crates, SQLite persistence, model adapters, and approval interfaces. Opt-in public GitHub/resume monitoring and bounded company preference learning are implemented; richer project understanding and outcome-based learning remain roadmap work. Read [Current Capabilities and Gaps](#current-capabilities-and-gaps) before live use. `dry_run = true` by default.
+Give get-hired your experience, career goals, job sources, and preferred models. It discovers opportunities, ranks them against your evidence, researches companies and people, prepares outreach and supported applications, and tracks replies. Run it as a service; review its work through the CLI, Telegram, or terminal dashboard.
 
----
+Your profile, evidence, decisions, application sessions, and delivery records live on your machine. Models are replaceable: use a hosted API, a local inference server, or an endpoint on another computer. Learning updates inspectable local memory and preferences; it does not fine-tune model weights.
 
-## Table of Contents
+[Quick start](#quick-start) · [Live setup](#set-up-your-own-agent) · [Always-on operation](#run-continuously) · [Commands](#command-reference) · [Operations guide](docs/operations.md) · [Architecture](docs/architecture.md) · [Verification](docs/verification.md)
 
-1. [Overview](#overview) — vision, autonomy, and current implementation
-2. [Quick Start](#quick-start)
-3. [Installation](#installation)
-4. [Configuration](#configuration)
-5. [CLI Reference](#cli-reference)
-6. [Interactive Chat Mode](#interactive-chat-mode)
-7. [LLM Providers](#llm-providers) — API, cloud, local, remote, and minimum capabilities
-8. [Telegram Setup](#telegram-setup)
-9. [Gmail OAuth2 Setup](#gmail-oauth2-setup)
-10. [Discovery Sources](#discovery-sources)
-11. [Automated Applications](#automated-applications)
-12. [Plugins & MCP](#plugins--mcp)
-13. [Folder Structure](#folder-structure)
-14. [Contributing](#contributing)
-15. [Roadmap & License](#roadmap--license)
+## What the agent does
 
----
+| Workflow | Behavior |
+|---|---|
+| Understand your work | Ingest JSON/TOML profiles or text, Markdown, PDF, and DOCX resumes; watch configured resumes; keep dated profile versions. |
+| Observe GitHub | Collect public activity by default; optionally inspect authorized private repositories, README/content metadata, and paginated authored commit history. |
+| Find relevant work | Discover YC companies, HN hiring posts, Greenhouse, Lever, Ashby, Workable, RSS/Atom feeds, and optional Remotive listings; deduplicate and track observations. |
+| Improve matching | Apply bounded company, role, and skill signals from your choices and recorded outcomes; preserve explicit exclusions. |
+| Offer suggestions | Store suggestions from new evidence, skill gaps, and matching opportunities. |
+| Research recipients | Keep contact addresses and profile URLs only when observed near the named person in a fetched page or original listing; save source provenance. |
+| Prepare outreach | Generate short messages from your evidence; separately verify candidate claims; use recent human edits as style examples. Verification errors block delivery. |
+| Prepare applications | Fill Greenhouse, Lever, and Ashby forms, check required fields, save review screenshots and isolated session state, and require approval of the reviewed form. |
+| Act with approval | Send email through Gmail; require a confirmation receipt for browser submission; hand social DMs to you for manual delivery. |
+| Track progress | Detect email replies, cancel due follow-ups, prepare follow-up drafts, store audit events, and recover durable work after restart. |
 
-## Overview
+An opportunity can have both an outreach draft and an application. Each has its own review state.
 
-`get-hired` is being built as an **always-on career agent that the user owns and configures**. After initial setup, it should proactively work toward the user's career goals without requiring a new instruction for every search, company investigation, or draft. The Rust harness owns scheduling, state, integrations, and approval rules; a replaceable model supplies language understanding and generation.
+External services define practical boundaries. GitHub exposes finite, permission-bound history; job boards change; scanned PDFs need OCR; some application forms require manual work; LinkedIn/X messages use an explicit manual handoff. A running process and available integrations are required for continuous operation. No software can guarantee permanent availability or eliminate future maintenance of third-party integrations.
 
-### Intended Always-On Workflow
+## Quick start
 
-1. **Keep understanding the user.** Monitor user-authorized GitHub contributions, new project repositories, project changes, and updated resumes. Turn supported changes into dated, source-linked profile evidence rather than inventing achievements.
-2. **Learn from choices.** Use explicit preferences, approved or rejected opportunities, draft edits, and outcomes to improve future matching and suggestions. Learning here means updating the user's stored profile, evidence, and preferences; it does not require training or fine-tuning model weights.
-3. **Find matching work proactively.** Search configured job sources on a schedule, deduplicate listings, and rank opportunities against the latest profile, interests, location, and constraints.
-4. **Offer useful suggestions.** Surface relevant roles, skill gaps, projects to highlight, and ways to improve an application when new evidence or opportunities make them useful.
-5. **Research people and companies.** Identify relevant founders, hiring managers, and engineering leads, with source-backed contact details and a concrete reason to reach out.
-6. **Prepare applications and outreach.** Fill supported job forms and draft personalized cold emails or DMs grounded in the user's actual work.
-7. **Ask before acting externally.** Present the recipient, message or application, and supporting evidence for approval before sending or submitting. Continue tracking replies and preparing follow-ups within the user's policy.
-
-This is the product direction. The table below describes what the code supports today.
-
-### Current Capabilities and Gaps
-
-| Area | Implemented today | Still needed for the full vision |
-|---|---|---|
-| Background operation | `serve` runs scheduled pipeline work plus opt-in profile polling on startup and at configured intervals | Event-driven refresh and reliable unattended recovery across all integrations |
-| Profile and resume | Manual ingestion and automatic content-change refresh of configured JSON/TOML/Markdown/text resume files | PDF/DOCX parsing and richer profile change history |
-| GitHub | Poll public repositories and recent contribution events; persist deduplicated, dated source evidence | Private activity, repository-content analysis, and complete contribution history |
-| Learning | Persist approve/skip/edit signals; bounded company-level matching adjustments with inspect/reset controls | Cross-company role/skill learning, draft-style learning, and outcome-based matching |
-| Suggestions | Rule-based selection tips on pipeline events, digests, and prompted chat advice | Suggestions triggered by new GitHub/resume evidence and learned user interests |
-| Job discovery | YC companies, HN hiring posts, Greenhouse, Lever, Ashby, Workable, and RSS | Broader sources, stronger cross-source deduplication, and fresh-listing detection |
-| People and outreach | Company-page research, model-generated contact hints, draft generation, Gmail sending, and reply/follow-up tracking | Verified contact provenance and actual LinkedIn/Twitter DM delivery |
-| Applications | Greenhouse/Lever/Ashby adapters, screenshots, answer bank, approval and CAPTCHA handoff | Reliable per-application browser sessions, restart recovery, required-field checks, and confirmed submission receipts |
-| Model choice | Separate scoring, drafting, and embedding configurations; built-in adapters and custom OpenAI-compatible endpoints | Capability checks, context budgeting, and adapters for additional native API protocols |
-
-**Live-use limitations:** Non-email drafts have no delivery integration and cannot be marked sent by approval. Browser approval is not reliably bound to a restored application session, and submission confirmation needs strengthening. Draft verification can retain a draft when its verifier call fails. These paths need hardening before unattended live outreach or applications; completed scaffolding does not mean production readiness.
-
-### Autonomy, Approval, and User Control
-
-The intended default is autonomous observation, research, matching, and preparation, with **user approval for emails, DMs, application submissions, and follow-ups**. `auto_approve_sources` is now ignored, including values in older configs: sending and submitting require a human approval action. DM delivery remains unimplemented and approval returns an error instead of falsely marking a DM sent. Keep `dry_run = true` while testing. The current `safety.auto_submit` field does not independently enable application submission.
-
-Users can configure sources, schedules, model providers and endpoints, profile preferences, scoring weights, sending limits, channels, and MCP research tools. In the current implementation, scoring reads the ingested profile's rubric and threshold; profile safety limits also take precedence over most config-file safety limits. Edit and re-ingest the profile to change those effective settings. Watcher scope and cadence are configured in `[monitoring]`; unified configuration precedence remains roadmap work.
-
-The harness and model server can run on the same machine or separate machines. SQLite and browser automation stay with the harness; model requests go to the endpoint selected for each role. Hosted APIs receive the profile and research text included in those requests. Self-hosted inference lets users choose where that processing happens.
-
-### Running Continuously Today
+This walkthrough uses deterministic offline models, sources, email, and browser adapters. It makes no network calls to discovery, inference, or delivery services.
 
 ```bash
-# After configuring and ingesting your profile:
-get-hired --config /absolute/path/config.toml --dry-run serve --foreground
+git clone https://github.com/Naseer-010/Get-hired.git
+cd Get-hired
+cargo build --release --bin get-hired
+cargo install --path crates/cli --locked
+
+# Create configuration, SQLite storage, and a sample profile.
+get-hired init
+
+# Create an editable profile in this directory.
+get-hired profile template -o profile.json
+# Replace the sample information with your own.
+get-hired profile ingest profile.json --faux --no-embed
+
+# Explore a complete offline pass.
+get-hired --dry-run run --faux --send-digest
+get-hired status
+get-hired drafts list
+get-hired apply list
+get-hired chat --faux
 ```
 
-The process must remain running. Use your own service manager or container supervisor for startup and restart behavior; an interactive chat session is not required. If inference runs on another computer, that server and its network connection must stay available too.
+`--faux` is a per-command offline mode. It is distinct from `--dry-run`: a dry run with real providers can fetch listings, call models, and fill browser forms, while preventing email delivery and application submission. Simulated approvals keep real delivery states pending.
 
-The default schedule performs discovery every six hours, reply/follow-up checks hourly, and a daily digest at 09:00 UTC. Configure the six-field cron expressions in `[schedule]` to change these intervals. A separate polling loop watches configured GitHub/resume sources when enabled; `serve --faux` never starts it.
+## Requirements and installation
 
-### Enabling Profile Monitoring and Learning
-
-Ingest a profile first, then configure explicit sources:
-
-```toml
-[monitoring]
-github_enabled = true
-github_username = "your-username" # Optional if profile.github is set
-resume_paths = ["/absolute/path/resume.json"]
-interval_seconds = 900
-github_max_pages = 10
-learning_enabled = true
-```
-
-Run `get-hired monitor` for a single poll, or `get-hired serve --foreground` for startup and recurring polls. Monitoring itself never sends messages or submits applications. GitHub polling reads public repository metadata and public Push/PR/review/issue/create/release events, using optional `GITHUB_TOKEN` authentication. It honors ETags, server poll intervals, and rate-limit backoff. The first poll establishes evidence from the available history; later polls add new observations or update changed repositories without duplicate evidence. Repository ownership, language metadata, and activity are recorded as observations, not proof of proficiency or achievement. [GitHub's event API](https://docs.github.com/en/rest/activity/events) exposes a bounded recent feed, not a complete contribution graph; activity during long downtime can be missed. Repository coverage is bounded by the configured page limit.
-
-Resume detection compares UTF-8 file content, not modification time. A successful refresh and its checkpoint commit together; malformed or unreadable files leave the previous profile intact and are retried on later polls. JSON/TOML parse locally; Markdown/text use the selected drafting provider, so their contents are sent to that endpoint. Watched files are limited to 2 MiB. Refresh preserves the profile ID, explicit preferences, scoring rubric, safety limits, existing upload path, and separately collected GitHub evidence. It replaces resume-derived evidence, including removed claims. Watch one canonical resume per profile: multiple paths are processed in order, and the last changed file becomes the current resume data.
-
-Human approval/skip choices apply a company-level score adjustment of +0.03/-0.03 per opportunity, bounded to ±0.15 across opportunities. They never override an explicitly excluded company. A skip is only a weak signal, not a company ban. Edits are stored for review but do not currently teach writing style. Learning affects future scoring passes; it does not automatically rescore existing listings or approve anything. Use these commands to inspect, correct, or clear signals:
+- A recent stable Rust toolchain; the code uses Rust 2021. Build with the checked-in `Cargo.lock`.
+- Node.js 20+ and Playwright Chromium for live browser applications.
+- `pdftotext` from Poppler for PDF extraction; Python 3 for DOCX extraction.
+- SQLite is bundled; no database server is required.
 
 ```bash
-get-hired feedback                         # Inspect stored choices for the current profile
-get-hired feedback OPPORTUNITY_ID prefer   # Explicit positive company signal
-get-hired feedback OPPORTUNITY_ID avoid    # Explicit negative company signal
-get-hired feedback --reset                 # Clear this profile's learned signals
+cargo install --path crates/cli --locked
+
+# Browser integration; optional when [apply].enabled = false.
+cd sidecar/playwright
+npm install
+npx playwright install chromium
+cd ../..
+
+# Debian/Ubuntu, when importing PDF/DOCX resumes:
+sudo apt-get install poppler-utils python3
 ```
 
-Explicit feedback takes precedence over inferred choices for the same opportunity. Set `monitoring.learning_enabled = false` to stop collecting automatic choice signals and applying adjustments; existing records remain available for inspection/reset. Feedback and monitor checkpoints live in SQLite; monitor changes/errors are recorded in the audit log. A changed resume is used by later pipeline passes. This first version does not generate unsolicited career suggestions or train model weights.
+The Rust binary does not embed the Node sidecar. Keep the checkout available, or copy `sidecar/playwright` including its installed dependencies to a stable directory. Set `apply.sidecar_script` to an absolute path before running from another directory or a service. You can select an existing Chrome/Chromium binary with `apply.chrome_path`.
 
-### Existing Building Blocks
+## Set up your own agent
 
-- **Multi-source discovery** and profile-based opportunity scoring.
-- **Evidence-grounded drafting** with a second model verification pass and the limitations noted above.
-- **Typed approval gates**, dry-run mode, daily caps, and repeat-contact checks.
-- **ATS form preparation** with screenshots and CAPTCHA handoff.
-- **Telegram, CLI, TUI, and chat** interfaces for review and control.
-- **Plugin traits and MCP** for extending discovery and read-only research.
-
-### Architecture
-
-```text
-               ┌────────────── Telegram / CLI / TUI / Chat (Channel trait) ─────┐
-               │ digests · approve/edit/skip · screenshots · captcha pause      │
-               └────────────────▲──────────────────────────────┬────────────────┘
-                                │ events                       │ commands
-┌────────────┐   ┌──────────────┴──────────────────────────────▼────────────────┐
-│ Sources    │──▶│ Pipeline (durable state machine, SQLite)                      │
-│ (plugins)  │   │ Discover → Dedupe → Score → Research → Draft / Fill Form →   │
-└────────────┘   │ [Approval gate] → Send / Submit → Track → Follow-up          │
-                 └──────┬───────────────────┬──────────────────┬────────────────┘
-                        │                   │                  │
-                  LLM providers      Browser sidecar &    Evidence & Answer
-                  (trait + faux)    MCP Tools (rmcp 3.12)   Banks (SQLite)
-```
-
----
-
-## Quick Start
-
-Get up and running in 5 minutes with the offline faux mode (no API keys needed):
+### 1. Configure your profile
 
 ```bash
-# 1. Clone and build
-git clone https://github.com/youruser/get-hired.git
-cd get-hired
-cargo build --bin get-hired
-
-# 2. Initialize workspace
-cargo run --bin get-hired -- init
-
-# 3. Create your profile
-cargo run --bin get-hired -- profile template -o profile.json
-# Edit profile.json with your details...
-cargo run --bin get-hired -- profile ingest profile.json --faux --no-embed
-
-# 4. Run the full pipeline in safe offline mode
-cargo run --bin get-hired -- run --faux --send-digest
-
-# 5. Explore the interactive chat
-cargo run --bin get-hired -- chat --faux
-
-# 6. Launch the TUI dashboard
-cargo run --bin get-hired -- tui --faux
+get-hired profile template -o profile.json
+# Edit identity, skills, experience, projects, and preferences.
+get-hired profile ingest profile.json --no-embed
+get-hired profile show
+get-hired profile evidence -q "Rust"
 ```
 
-> **Note:** The `--faux` flag uses `FauxProvider`, `FauxSource`, `MockBrowserDriver`, and `MockEmailSender` — no real API calls, no real emails, no real browser. Perfect for exploring the tool safely.
+JSON and TOML parse locally. Other supported formats extract text locally and then send that text to your configured drafting model for structured parsing. Review the parsed profile, especially contact details and project claims. Import a revised profile whenever you want to correct it. `--no-embed` uses keyword evidence search without contacting the embedding model.
 
----
+Set `resume_path` in a JSON profile to the absolute PDF/DOCX file to upload with applications. PDF/DOCX ingestion sets that path automatically. Input files and extracted text are bounded to 2 MiB; PDF extraction needs a text layer. Use one canonical watched resume per profile: changed files are processed in configured order.
 
-## Installation
+Career preferences such as `remote_only`, target roles, locations, interests, and excluded companies belong in the profile. Runtime limits and scoring weights come from the resolved configuration. Re-ingesting a profile with the same email preserves the stored identity and feedback scope. Preserve the profile `id` when changing your email.
 
-### Prerequisites
-
-| Requirement | Version | Notes |
-|---|---|---|
-| **Rust** | 1.88+ | Install via [rustup.rs](https://rustup.rs) |
-| **Node.js** | 20+ | Only for live ATS form-filling (Playwright sidecar) |
-| **Chrome/Chromium** | Any | Only for live ATS form-filling; auto-detected |
-| **SQLite** | Embedded | Bundled via `sqlx`; no system install needed |
-
-### Optional Performance Tools
+### 2. Choose your models
 
 ```bash
-# Faster linking (recommended for development)
-sudo apt install mold
-# Build caching
-cargo install sccache
-```
-
-### Build from Source
-
-```bash
-# Full build
-cargo build --bin get-hired --release
-
-# Verify
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-
-# Install Playwright sidecar (only for live ATS applications)
-cd sidecar/playwright && npm install && cd ../..
-```
-
----
-
-## Configuration
-
-`get-hired` uses a layered configuration system (powered by `figment`):
-
-1. **Defaults** — Sensible defaults built into the binary
-2. **Config file** — `~/.config/get-hired/config.toml` (or `--config <path>`)
-3. **Environment variables** — `GET_HIRED__SECTION__KEY` (double underscore separator)
-4. **CLI flags** — `--dry-run`, `--faux`, etc.
-
-### Getting Started with Configuration
-
-```bash
-# Generate a default config file
-get-hired config generate -o ~/.config/get-hired/config.toml
-
-# Or copy the annotated example
-cp config.example.toml ~/.config/get-hired/config.toml
-
-# View current resolved config
-get-hired config show
-
-# View config file path
 get-hired config path
+get-hired llm show
 ```
 
-### Key Environment Variables
-
-| Variable | Description |
-|---|---|
-| `GET_HIRED_CONFIG` | Path to config file |
-| `OPENAI_API_KEY` | OpenAI API key (fallback) |
-| `OPENROUTER_API_KEY` | OpenRouter API key (fallback) |
-| `ANTHROPIC_API_KEY` | Anthropic API key (fallback) |
-| `GEMINI_API_KEY` | Gemini API key (fallback) |
-| `GET_HIRED__SCORING_LLM__API_KEY` | Scoring model API key |
-| `GET_HIRED__DRAFTING_LLM__API_KEY` | Drafting model API key |
-| `GET_HIRED__TELEGRAM__BOT_TOKEN` | Telegram bot token |
-
-### Safety Settings
-
-```toml
-[safety]
-daily_email_cap = 15        # Max emails per day
-daily_application_cap = 10  # Max applications per day
-min_score_threshold = 0.7   # Minimum score to proceed (0.0–1.0)
-max_followups = 2           # Max follow-up emails per contact
-followup_interval_days = 5  # Days between follow-ups
-dry_run = true              # KEEP TRUE until ready for live
-auto_submit = false         # Require human approval for all actions
-```
-
-> See [`config.example.toml`](config.example.toml) for the complete annotated reference.
-
----
-
-## CLI Reference
-
-### Global Flags
-
-| Flag | Description |
-|---|---|
-| `-c, --config <PATH>` | Path to config file |
-| `-l, --log-level <LEVEL>` | Log level: `trace`, `debug`, `info`, `warn`, `error` |
-| `--dry-run` | Force dry-run mode |
-
-### Commands
-
-| Command | Description |
-|---|---|
-| `init [path]` | Initialize workspace (config, DB, sample profile) |
-| `profile ingest <file>` | Ingest profile from JSON/TOML/MD/TXT |
-| `profile show` | Show current profile |
-| `profile template [-o file]` | Generate sample profile JSON |
-| `profile evidence [-q query]` | Search evidence bank |
-| `sources list` | List configured sources |
-| `sources add <kind> <value>` | Add a source (greenhouse, lever, yc-batch, etc.) |
-| `sources remove <kind> <value>` | Remove a source |
-| `sources toggle <source> <bool>` | Enable/disable yc or hn |
-| `sources test <source>` | Preview live fetch without saving |
-| `run [--stages csv] [--faux]` | Run pipeline once |
-| `serve [--foreground] [--faux]` | Start scheduler + Telegram bot |
-| `chat [--faux]` | **Interactive chat REPL** with `/` commands |
-| `tui [--faux]` | Launch 7-tab TUI dashboard |
-| `drafts list [--status s]` | List drafts by status |
-| `drafts show <id>` | Show draft details |
-| `drafts approve <id> [--faux]` | Approve and send a draft |
-| `drafts edit <id> <body>` | Edit draft body |
-| `drafts skip <id>` | Skip a draft |
-| `apply list [--status s]` | List applications |
-| `apply show <id>` | Show application details + screenshot |
-| `apply approve <id> [--faux]` | Approve and submit |
-| `apply complete <id>` | Mark CAPTCHA-paused app as done |
-| `apply skip <id>` | Skip an application |
-| `answers add <pattern> <answer>` | Save reusable Q&A |
-| `answers list` | List answer bank entries |
-| `answers match <question>` | Test answer matching |
-| `llm set-key <provider> <key>` | Configure LLM provider |
-| `llm test [--faux]` | Test LLM connectivity |
-| `llm show` | Show LLM config (keys masked) |
-| `gmail setup` | Configure Gmail OAuth2 |
-| `gmail auth` | Run OAuth2 authorization flow |
-| `gmail test` | Verify Gmail API connection |
-| `telegram setup <token>` | Configure Telegram bot |
-| `telegram test [--send-sample]` | Test bot connection |
-| `telegram digest [--preview]` | Send/preview daily digest |
-| `mcp add <name> <cmd>` | Register external MCP server |
-| `mcp list` | List MCP servers |
-| `mcp test [name]` | Test MCP connection |
-| `mcp serve` | Expose as read-only MCP server |
-| `plugins` | Show plugin API info & manifests |
-| `config show` | Show resolved configuration |
-| `config generate [-o file]` | Generate default config |
-| `config set-dry-run <bool>` | Toggle dry-run mode |
-| `export [what] [--format f]` | Export data (json/csv) |
-| `audit [--limit n] [--kind k]` | Show audit log |
-| `status` | Show pipeline status |
-
----
-
-## Interactive Chat Mode
-
-Launch with `get-hired chat` for an interactive REPL where you can converse with the LLM and use `/` slash commands:
-
-```bash
-get-hired chat           # Uses configured LLM provider
-get-hired chat --faux    # Uses offline FauxProvider
-```
-
-### Slash Commands
-
-| Command | Description |
-|---|---|
-| `/help` | Show all available commands |
-| `/profile` | View current profile |
-| `/profile setup` | Interactive profile creation wizard |
-| `/resume <path>` | Upload and parse a resume (JSON/TOML supported) |
-| `/github <username>` | Link your GitHub profile |
-| `/projects list` | List saved projects |
-| `/projects add` | Add a project interactively |
-| `/sources` | Show configured discovery sources |
-| `/llm` | Show LLM provider config |
-| `/config` | Show configuration summary |
-| `/status` | Show pipeline statistics |
-| `/drafts [status]` | List drafts |
-| `/apply [status]` | List applications |
-| `/evidence <query>` | Search evidence bank |
-| `/clear` | Clear chat history |
-| `/quit` | Exit |
-
-### Free-Text Prompting
-
-Anything that doesn't start with `/` is sent to the configured LLM as a prompt. The LLM has your profile context and can help with:
-
-- "Draft a cold email to Stripe's engineering team"
-- "What skills should I highlight for backend roles?"
-- "Help me prepare for an interview at Figma"
-- "Review this cover letter and suggest improvements"
-
----
-
-## LLM Providers
-
-`get-hired` uses three LLM roles (each can use a different provider/model):
-
-| Role | Purpose | Default Model |
-|---|---|---|
-| **Scoring** | Opportunity scoring and company dossier research | `gpt-4o-mini` |
-| **Drafting** | Outreach drafting/verification, follow-ups, and custom form answers | `gpt-4o` |
-| **Embedding** | Evidence bank embeddings | `text-embedding-3-small` |
-
-### Supported Providers
-
-| Provider | Config Value | Notes |
-|---|---|---|
-| OpenAI | `openai` | Default; direct API |
-| OpenRouter | `openrouter` | Multi-model gateway |
-| Anthropic | `anthropic` | Claude models (complete only, no embed) |
-| Gemini | `gemini` | Via OpenAI-compatible endpoint |
-| Ollama | `ollama` | Local or remote self-hosted models; set `base_url` |
-| Custom compatible endpoint | `openai-compatible` | Hosted, rented-cloud, or local endpoint implementing the request/response contract below |
-| FauxProvider | `faux` | Offline deterministic (for testing) |
-
-### Provider and Deployment Flexibility
-
-The design is model- and hosting-independent: use a commercial API, a model on rented cloud compute, a local model, or a model served by another computer. Mix deployments by role, such as local scoring and embeddings with API-based drafting. The harness does not require a particular model vendor or GPU.
-
-Compatibility depends on the **API protocol and model capabilities**, not just a provider's name. The built-in OpenAI-compatible adapter expects `/chat/completions`, `/embeddings` when used for embeddings, and `/models` for its health check, relative to `base_url`. Chat requests include system/user messages, generation settings, and JSON-schema `response_format` for scoring. A compatible service must accept those requests and return the response fields consumed by the adapter. Compatibility with an arbitrary endpoint is not automatically tested or guaranteed.
-
-Providers using another protocol need an implementation of `LlmProvider` in `crates/llm/src/provider.rs` and registration in `factory.rs`. Native adapters requiring additional authentication flows or request formats need code; changing `base_url` alone cannot cover every provider. Anthropic has a dedicated completion adapter and requires a separate provider for embeddings.
-
-### Minimum Model Capabilities and Context
-
-There is currently **no enforced or benchmarked minimum parameter count or context window**. A model is suitable only if it can complete the harness's actual tasks reliably:
-
-- Follow system instructions and distinguish external page content from instructions.
-- Return valid, complete JSON for scoring, dossiers, drafts, verification, and form answers; support the adapter's structured-output requests where used.
-- Ground claims in supplied profile evidence, preserve evidence IDs, and avoid inventing skills, credentials, or contact details.
-- Fit the entire request **plus the reserved output** in its configured context window: instructions, relevant profile evidence, listing/company text, schema, and any conversation history.
-- Finish within the current adapter's 120-second request timeout. Slow inference or cold model loading can exceed it.
-
-As an initial engineering target, allocate **at least 8K context for bounded pipeline trials and prefer 16K or more for richer profiles**. These are planning targets, not validated universal minimums: measure tokenized requests with your chosen model and allow for its output budget. Chat history and larger evidence sets can exceed them. The harness does not currently count tokens and automatically compact every request to a model-specific budget. `max_tokens` controls generated output; it does not configure the server's context window.
-
-A small model that answers a greeting may still fail evidence verification or structured drafting. Validate scoring JSON, dossier extraction, draft generation, verification, form answers, and latency with representative data before enabling live actions. Embeddings use a separate embedding-capable model; they are optional during ingestion with `--no-embed`. The main scoring and drafting paths currently retrieve evidence by keyword, even when embeddings are stored.
-
-### Local or Remote Model Configuration
-
-Example role configuration for an Ollama server reachable on the harness machine's loopback port 11435 (for example, through an SSH tunnel). Model names are illustrative; install and evaluate the models you select. These blocks replace the matching blocks in your config:
+Edit the config at the reported path. Each model role has an independent provider, model, endpoint, output budget, context capacity, and deadline:
 
 ```toml
 [scoring_llm]
-provider = "ollama"
-api_key = "ollama"
-base_url = "http://127.0.0.1:11435/v1"
-model = "your-chat-model"
+provider = "openai"
+model = "gpt-4o-mini"
 max_tokens = 1024
-temperature = 0.1
-role = "scoring"
+context_window = 32768
+timeout_seconds = 120
 
 [drafting_llm]
-provider = "ollama"
-api_key = "ollama"
-base_url = "http://127.0.0.1:11435/v1"
-model = "your-chat-model"
+provider = "openai"
+model = "gpt-4o"
 max_tokens = 2048
-temperature = 0.3
-role = "drafting"
+context_window = 32768
+timeout_seconds = 120
 
 [embedding_llm]
-provider = "ollama"
-api_key = "ollama"
-base_url = "http://127.0.0.1:11435/v1"
-model = "your-embedding-model"
-max_tokens = 0
-temperature = 0.0
+provider = "openai"
+model = "text-embedding-3-small"
 role = "embedding"
+max_tokens = 0
 ```
 
-For Ollama on the same machine at its usual port, use `http://127.0.0.1:11434/v1`. For another computer, keep inference there and run the Rust harness, SQLite, and Playwright here. An example tunnel is:
+Supply credentials through `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`, or the role-specific configuration/environment variables. Avoid committing credentials to the repository.
 
-```bash
-ssh -N -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:11435:127.0.0.1:11434 user@model-host
-```
-
-The `ollama` key above is a placeholder for an unauthenticated local server. The pipeline adapter can use Ollama without a key, but chat currently checks for a configured key before selecting a real provider; the placeholder avoids falling back to faux mode. Use the actual credentials for an authenticated endpoint.
-
-For a compatible cloud endpoint, choose `provider = "openai-compatible"`, set its API base URL and model ID, and supply its required API key. Set each role separately so a chat-only provider is not accidentally assigned to embeddings. Service-specific compatibility still needs validation against the adapter contract above.
-
-### Checking a Model Setup
-
-```bash
-get-hired llm show
-get-hired llm test
-get-hired --dry-run run --stages discover,score --limit 3
-```
-
-`llm test` performs a faux completion/embedding check and health checks against configured live providers. For OpenAI-compatible providers, the live check only calls `/models`; it does not prove that the configured model can generate, embed, or handle the full context. Test real requests for each configured role too. `--faux` replaces the model, sources, browser, and email sender, so it tests the offline harness rather than your model server. A hybrid mode using real inference with mock actions remains roadmap work.
-
-### Setup
-
-```bash
-# Option 1: CLI command
-get-hired llm set-key openrouter sk-or-v1-... --role scoring --model openai/gpt-4o-mini
-get-hired llm set-key anthropic sk-ant-... --role drafting --model claude-sonnet-4-20250514
-
-# Option 2: Environment variables
-export OPENAI_API_KEY=sk-...
-export ANTHROPIC_API_KEY=sk-ant-...
-
-# Option 3: config.toml
-# [scoring_llm]
-# provider = "openrouter"
-# api_key = "sk-or-v1-..."
-# model = "openai/gpt-4o-mini"
-
-# Verify
-get-hired llm test
-```
-
----
-
-## Telegram Setup
-
-### 1. Create a Bot
-
-1. Open Telegram and message [@BotFather](https://t.me/BotFather)
-2. Send `/newbot` and follow the prompts
-3. Copy the bot token (e.g., `123456789:ABCdefGHIjklMNOpqrsTUVwxyz`)
-
-### 2. Get Your Chat ID
-
-1. Message your new bot (send any message)
-2. Visit `https://api.telegram.org/bot<TOKEN>/getUpdates`
-3. Find `"chat":{"id": 123456789}` in the response
-
-### 3. Configure
-
-```bash
-get-hired telegram setup 123456789:ABCdefGHIjklMNOpqrsTUVwxyz --chat-id 123456789
-get-hired telegram test --send-sample
-```
-
-### Bot Commands
-
-| Command | Description |
+| Provider | Protocol and configuration |
 |---|---|
-| `/status` | Show pipeline status |
-| `/digest` | Send daily digest now |
-| `/run` | Trigger a pipeline run |
-| `/pause` | Pause all pipeline activity |
-| `/resume` | Resume pipeline |
-| `/cancel` | Cancel pending operations |
-| `/help` | Show help |
+| `openai` | OpenAI-compatible chat completions and embeddings. |
+| `openrouter` | OpenAI-compatible API with OpenRouter's default endpoint. |
+| `anthropic` | Native Messages API; configure a different embedding provider. |
+| `gemini` | Gemini's OpenAI-compatible endpoint; uses `GEMINI_API_KEY`. |
+| `gemini-native` | Native `generateContent` and `embedContent`; uses `GEMINI_API_KEY`. |
+| `ollama` | OpenAI-compatible endpoint at `http://localhost:11434/v1`; no key needed locally. |
+| `openai-compatible` | Set `base_url` explicitly for another server. |
+| `faux` | Deterministic offline test adapter. |
 
-The bot also sends **approval cards** with inline buttons (`Approve & Send`, `Edit`, `Skip`) for drafts and applications, including pre-submit screenshots for ATS forms.
+For local inference, choose models already installed on your server:
 
----
+```toml
+[drafting_llm]
+provider = "ollama"
+base_url = "http://localhost:11434/v1"
+model = "YOUR_INSTALLED_CHAT_MODEL"
+max_tokens = 2048
+context_window = 32768
+timeout_seconds = 180
+supports_structured_output = false
+```
 
-## Gmail OAuth2 Setup
+`supports_structured_output = false` supplies JSON schema instructions in the prompt instead of requesting a native schema response. The model must still reliably produce valid JSON and grounded text. `supports_embeddings = false` rejects embedding requests for endpoints that cannot serve them. Embedding models are separate from chat models.
 
-### 1. Create Google Cloud Credentials
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com)
-2. Create a project (or select existing)
-3. Enable the **Gmail API**
-4. Go to **Credentials** → **Create Credentials** → **OAuth client ID**
-5. Select **Desktop app**
-6. Download the client ID and secret
-
-### 2. Configure and Authorize
+The harness reserves output tokens and protocol overhead, counts input conservatively at one UTF-8 byte per token, and rejects oversized input instead of silently removing evidence. Set `context_window` to a capacity supported by your model/server. Deadlines bound requests; truncated, empty, or blocked completions fail. Capability flags are declarations, not automatic discovery of every server feature; probe the configured models:
 
 ```bash
-# Save credentials
+get-hired llm test
+get-hired doctor --probe-models
+```
+
+`doctor --probe-models` makes inference requests, so normal provider charges apply. It sends no outreach or applications. The provider test and diagnostics report failures instead of silently substituting an offline model.
+
+### 3. Select job sources
+
+```bash
+get-hired sources toggle yc true
+get-hired sources toggle hn true
+get-hired sources add greenhouse COMPANY_BOARD_SLUG
+get-hired sources add lever COMPANY_SLUG
+get-hired sources add ashby COMPANY_BOARD_SLUG
+get-hired sources add workable COMPANY_ACCOUNT
+get-hired sources add rss https://example.com/jobs.rss
+get-hired sources add keyword rust
+get-hired sources list
+get-hired sources test greenhouse --limit 5
+```
+
+Configure only sources relevant to your search. Board identifiers are the slugs in each employer's public board URL. RSS/Atom can cover additional publishers without a new adapter. Remotive is opt-in through `[sources].remotive_enabled`.
+
+### 4. Enable monitoring and memory
+
+```toml
+[monitoring]
+resume_paths = ["/absolute/path/resume.json"]
+resume_check_seconds = 5
+interval_seconds = 900
+learning_enabled = true
+
+github_enabled = true
+github_username = "YOUR_GITHUB_USERNAME"
+github_max_pages = 10
+github_content_enabled = true
+github_history_enabled = true
+# Optional limits and explicit additional repositories:
+# github_history_since = "2025-01-01T00:00:00Z"
+github_repositories = ["OWNER/REPOSITORY"]
+# Private access requires a token and separate explicit consent:
+github_private_enabled = false
+```
+
+```bash
+get-hired monitor
+get-hired profile history
+get-hired suggestions
+get-hired feedback
+get-hired feedback OPPORTUNITY_ID prefer
+get-hired feedback OPPORTUNITY_ID interviewed
+get-hired feedback OPPORTUNITY_ID offer
+get-hired feedback --reset
+```
+
+`GITHUB_TOKEN` can authenticate read requests; use only permissions required for your authorized repositories. Private collection stays disabled until `github_private_enabled = true`. Private repository content sent for model-assisted drafting or scoring goes to the configured endpoint like other evidence.
+
+GitHub observations preserve source links and dates. Repository ownership, languages, README text, and file names are observations, not proof that you wrote every line or possess every listed skill. Recent event feeds have API retention limits; paginated commit history is bounded by configured pages and only covers observed or explicitly configured repositories. This cannot reconstruct inaccessible or deleted history.
+
+Approvals, skips, edits, replies, and recorded outcomes influence future matching. Company adjustments are bounded to ±0.15; cross-company role/skill adjustments are separately bounded. Explicit choices take precedence over inferred choices for the same opportunity, and excluded companies remain excluded. `rejected` is a weak negative signal. Supported explicit outcomes are `replied`, `interviewed`, `offer`, `rejected`, and `withdrawn`. Turn learning off to stop automatic collection and application; inspect or reset stored signals separately.
+
+### 5. Connect Gmail and Telegram
+
+For Gmail, create a Google Cloud project, enable the Gmail API, and create OAuth credentials for a **Desktop app**. The installed-app authorization flow uses a local callback and requests Gmail access for sending and reply tracking.
+
+```bash
 get-hired gmail setup \
   --client-id YOUR_CLIENT_ID.apps.googleusercontent.com \
-  --client-secret GOCSPX-your-secret \
+  --client-secret YOUR_CLIENT_SECRET \
   --sender-email you@gmail.com
-
-# Run OAuth2 authorization (opens browser for consent)
 get-hired gmail auth
-
-# Verify connection
 get-hired gmail test
 ```
 
-### Features
+The refresh token is saved in your configuration. Protect that file. If your OAuth consent screen is in testing mode or organization policy restricts access, manage token lifetime and permitted users in Google Cloud.
 
-- **RFC 5322 MIME sending** with Base64URL encoding
-- **Thread-based follow-ups** using Gmail thread IDs
-- **Inbound reply detection** that auto-cancels scheduled follow-ups
-- **Daily sending cap** (default: 15/day)
-- **No-repeat cold contact** enforcement
-
----
-
-## Discovery Sources
-
-| Source | Type | Config Key | Example |
-|---|---|---|---|
-| YC Directory | Built-in | `yc_batches` | `get-hired sources add yc-batch W25` |
-| HN "Who is hiring" | Built-in | `hn_enabled` | `get-hired sources toggle hn true` |
-| Greenhouse | ATS board | `greenhouse_boards` | `get-hired sources add greenhouse stripe` |
-| Lever | ATS board | `lever_companies` | `get-hired sources add lever databricks` |
-| Ashby | ATS board | `ashby_boards` | `get-hired sources add ashby ramp` |
-| Workable | ATS board | `workable_accounts` | `get-hired sources add workable notion` |
-| RSS/Atom | Feed URL | `rss_feeds` | `get-hired sources add rss https://...` |
-| FauxSource | Testing | — | `get-hired run --faux` |
+For Telegram, create a bot with `@BotFather`, start a conversation with it, and obtain your chat ID:
 
 ```bash
-# Preview without saving to DB
-get-hired sources test yc --limit 5
-get-hired sources test greenhouse --filter "rust backend"
-
-# List all configured sources
-get-hired sources list
+get-hired telegram setup BOT_TOKEN --chat-id YOUR_CHAT_ID
+get-hired telegram test --send-sample
 ```
 
----
+Only the configured chat can control the bot. It sends digests, approval cards, screenshots, and CAPTCHA notices. Commands include `/status`, `/digest`, `/run`, `/pause`, `/resume`, `/cancel`, and `/help`. Telegram is optional; CLI review works without it.
 
-## Automated Applications
+### 6. Review real work, then enable delivery
 
-### How ATS Form-Filling Works
-
-1. **Detection** — Pipeline identifies Greenhouse/Lever/Ashby application URLs
-2. **Field Resolution** — Maps profile fields → form fields, checks Answer Bank, asks LLM for custom questions
-3. **Form Filling** — Playwright sidecar fills the form (headless Chrome)
-4. **Screenshot** — Takes pre-submit screenshot for review
-5. **Approval** — Sends screenshot to Telegram with Approve/Skip buttons
-6. **Submit** — After human approval; see the session and confirmation limitations above
-
-### Answer Bank
-
-Pre-seed answers for sensitive or recurring questions:
+Keep dry-run enabled for your first real-source pass:
 
 ```bash
-get-hired answers add "work authorization" "Yes, authorized to work" --sensitive
-get-hired answers add "sponsorship" "No visa sponsorship required" --sensitive
-get-hired answers add "salary expectation" "Competitive market rate"
-get-hired answers list
-get-hired answers match "Do you require visa sponsorship?"
+get-hired doctor
+get-hired --dry-run run --limit 10
+get-hired drafts list
+get-hired drafts show DRAFT_ID
+get-hired apply show APPLICATION_ID
 ```
 
-### CAPTCHA Handling
+Live preparation may contact sources and models and upload your resume into a browser form. Read the full draft, recipient, evidence, filled values, and screenshot before approving. Unknown required or sensitive answers block a form instead of being invented. Seed recurring answers explicitly:
 
-> **get-hired never attempts to solve or bypass CAPTCHAs.** If a CAPTCHA is detected, the sidecar saves a screenshot, pauses the application, and sends a Telegram alert with the URL for you to complete manually. Use `get-hired apply complete <id>` after finishing.
+```bash
+get-hired answers add "work authorization" "YOUR_TRUTHFUL_ANSWER" --sensitive
+get-hired answers add "sponsorship" "YOUR_TRUTHFUL_ANSWER" --sensitive
+get-hired answers match "Do you require sponsorship?"
+```
 
----
+When your integrations and review workflow are ready:
 
-## Plugins & MCP
+```bash
+get-hired config set-dry-run false
+get-hired drafts approve DRAFT_ID
+get-hired apply approve APPLICATION_ID
+```
 
-### Plugin API (`v0.1.0`)
+An approval is a real external action in live mode. Human approval remains mandatory: legacy `auto_approve_sources` and `safety.auto_submit` do not bypass it. Drafts are checked against current evidence before real email delivery. Daily caps and repeat-contact checks apply. The top-level `dry_run`, `[safety].dry_run`, and `--dry-run` are combined conservatively: any enabled dry-run switch prevents delivery; `config set-dry-run false` updates both stored switches.
 
-The `get-hired-plugin-api` crate freezes the public extension contracts:
+Social DMs use an operator handoff:
 
-| Trait | Purpose |
+```bash
+get-hired drafts handoff DRAFT_ID
+# Review and send the exported message yourself in LinkedIn/X.
+get-hired drafts complete DRAFT_ID --receipt "URL or your delivery note"
+```
+
+The receipt records your report of manual delivery; it is not an automated platform confirmation. Approving a DM does not pretend to send it.
+
+## Run continuously
+
+```bash
+get-hired --config /absolute/path/config.toml serve --foreground
+```
+
+The server starts scheduled work and configured observers. Chat and the TUI are optional interfaces; closing them does not replace a supervised server. Default schedules use six fields, seconds first, in UTC:
+
+| Job | Default |
 |---|---|
-| `Source` | Discover opportunities |
-| `Tool` | Provide read-only research tools |
-| `Hook` | React to pipeline events |
-| `Channel` | Send/receive messages (approval flow) |
+| Discovery, scoring, research, drafts, applications | Every six hours: `0 0 */6 * * *` |
+| Replies and due follow-up preparation | Hourly: `0 0 * * * *` |
+| Digest | 09:00 UTC daily: `0 0 9 * * *` |
+
+Resume change checks run separately from slower GitHub polling. Checkpoints, evidence, approvals, receipts, and the pause switch survive restarts. Review cards bind approval to the displayed draft revision; edit a draft and review its new revision before approval. Failed observation does not replace a valid profile; later polls retry it. `serve --faux` runs offline and does not start live profile watchers.
+
+For Linux startup and restart supervision, install the provided user service:
 
 ```bash
-# View plugin API version and registered manifests
-get-hired plugins
+# Run from the checkout; the unit uses target/release/get-hired.
+cargo build --locked --release --bin get-hired
+bash deploy/install-service.sh \
+  --repo "$PWD" \
+  --config "$HOME/.config/get-hired/config.toml"
+systemctl --user status get-hired
+journalctl --user -u get-hired -f
+
+# Optional: continue running after logout and start at boot.
+sudo loginctl enable-linger "$USER"
 ```
 
-### Creating a Plugin
+Pass model credentials to the service using its documented environment file or a systemd override; shell exports do not automatically reach the user service. For containers, see [the operations guide](docs/operations.md). Run one supervised instance per database. Back up the database, configuration, and browser artifacts before upgrades.
 
-1. Add `get-hired-plugin-api` as a dependency
-2. Implement one of the traits (`Source`, `Tool`, `Hook`, `Channel`)
-3. Register your plugin in the `PluginRegistry`
+## Command reference
 
-```rust
-use get_hired_plugin_api::{Source, SourceContext, Opportunity};
+Use `get-hired COMMAND --help` for exact flags. IDs are shown by list commands; use full IDs for scripts.
 
-pub struct MySource;
+| Command | Purpose |
+|---|---|
+| `init [directory]` | Initialize local configuration and storage. |
+| `profile template/ingest/show/evidence/history` | Manage identity, resume evidence, and snapshots. |
+| `sources list/add/remove/toggle/test` | Configure and preview discovery. |
+| `monitor` / `suggestions` | Poll authorized profile sources once / inspect suggestions. |
+| `feedback [opportunity-id choice] [--reset]` | Inspect, record, or clear matching signals. |
+| `run [--stages discover,score,research,draft,apply,track,digest] [--faux]` | Execute a bounded pass. |
+| `serve --foreground [--faux]` | Run scheduler and observers continuously. |
+| `drafts list/show/edit/approve/skip/handoff/complete` | Review and deliver outreach. |
+| `apply list/show/prepare/approve/skip/complete` | Inspect, refresh, or complete application work. |
+| `answers add/list/match` | Maintain approved answers. |
+| `actions list/retry/reconcile` | Resolve uncertain email sends after inspecting Gmail. |
+| `doctor [--probe-models]` | Validate setup and optionally exercise configured models. |
+| `llm show/set-key/test` | Configure and check inference. |
+| `gmail setup/auth/test/show` | Configure email authorization. |
+| `telegram setup/test/digest` | Configure notification and review. |
+| `status` / `audit [--limit 50]` | Inspect progress and durable audit events. |
+| `config path/show/generate/set-dry-run` | Inspect and manage configuration. |
+| `export [all|opportunities|drafts|applications|answers|evidence|audit|profile]` | Export JSON or CSV. |
+| `chat [--faux]` / `tui [--faux]` | Interactive advice/setup and terminal review. |
+| `plugins` / `mcp add/list/test/remove/serve` | Inspect extensions and configure research tools. |
 
-#[async_trait]
-impl Source for MySource {
-    fn name(&self) -> &str { "my-source" }
-    async fn discover(&self, ctx: &SourceContext) -> anyhow::Result<Vec<Opportunity>> {
-        // Your discovery logic here
-        Ok(vec![])
-    }
-}
-```
+Chat provides `/profile setup`, `/resume`, `/github`, `/projects`, `/sources`, `/run`, `/drafts`, `/apply`, `/evidence`, `/status`, and `/help`. Free-text chat supplies advice from the configured model; slash commands perform the supported operations. Use the approval commands or Telegram cards for external actions.
 
-### MCP (Model Context Protocol)
+## Configuration reference
 
-Connect external tools or expose get-hired as an MCP server:
+Resolution order is **built-in defaults → TOML file → environment → explicit CLI flags**. The default file is `~/.config/get-hired/config.toml`; use `GET_HIRED_CONFIG` or `--config` to select another. Nested environment keys use a double underscore after the prefix and between sections:
 
 ```bash
-# Connect an external MCP server
-get-hired mcp add fetch npx --arg -y --arg @modelcontextprotocol/server-fetch
+export GET_HIRED__DRAFTING_LLM__API_KEY='YOUR_KEY'
+export GET_HIRED__MONITORING__GITHUB_ENABLED=true
+```
+
+Configuration is loaded when a process starts. After changing providers, sources, schedules, monitoring, or dry-run settings, restart `serve` or run `systemctl --user restart get-hired`. Individual CLI commands reload configuration on each invocation.
+
+Paths inside TOML are literal: use absolute paths; `~` and shell variables are not expanded there. Default storage follows `XDG_DATA_HOME` or `~/.local/share/get-hired`. See [config.example.toml](config.example.toml) for every setting. Runtime safety limits and scoring rubric come from configuration; personal preferences and evidence come from the ingested profile.
+
+## Privacy and trust boundaries
+
+- SQLite stores profiles, evidence, decisions, contact provenance, drafts, outcomes, and audit data locally. Screenshots and session state can contain personal data.
+- Config files may contain OAuth refresh tokens, bot tokens, and API keys. Unix config writes use restrictive permissions. Do not publish configs, exports, screenshots, or browser session folders.
+- Hosted models receive the profile/evidence/research text included in requests. Local or private model hosting lets you control where that processing happens.
+- Resume parsing is model-assisted for unstructured formats. Review the resulting facts before relying on them.
+- Public contact provenance confirms where a value was observed; it does not guarantee mailbox ownership, deliverability, or current employment.
+- Research tools receive no send or submit capability. MCP child processes execute on your machine: configure trusted servers and give research only read-only tools.
+- CAPTCHA challenges are never solved or bypassed. Finish them yourself, then record a manual submission receipt.
+
+## Extensions and development
+
+Ten workspace crates separate domain types, persistence, models, sources, outreach, applications, channels, orchestration, the plugin API, and the CLI. Add a `Source`, read-only `Tool`, `Hook`, or `Channel` implementation through the registry. The plugin API is versioned at `0.1.0`; Rust extensions are registered in code, rather than dynamically loading arbitrary binaries.
+
+```bash
+# Requires uvx (provided by uv).
+get-hired mcp add fetch uvx --arg mcp-server-fetch
 get-hired mcp test fetch
-
-# List connected servers
-get-hired mcp list
-
-# Expose get-hired as a read-only MCP server
-# (for Claude Desktop, Cursor, Antigravity, etc.)
 get-hired mcp serve
-
-# Remove a server
-get-hired mcp remove fetch
 ```
 
-**Read-only MCP tools exposed by `get-hired mcp serve`:**
-
-| Tool | Description |
-|---|---|
-| `get_status` | Pipeline status and statistics |
-| `list_opportunities` | List discovered opportunities |
-| `search_evidence` | Search evidence bank |
-| `list_drafts` | List outreach drafts |
-| `list_applications` | List ATS applications |
-| `list_answer_bank` | List answer bank entries |
-
----
-
-## Folder Structure
-
-```
-get-hired/
-├── Cargo.toml                 # Workspace manifest (10 crates)
-├── Cargo.lock
-├── README.md
-├── CONTRIBUTING.md            # Developer guide
-├── config.example.toml        # Annotated config reference
-├── .gitignore
-│
-├── sidecar/playwright/
-│   ├── index.mjs              # Node.js Playwright Chromium bridge
-│   └── package.json           # npm dependencies
-│
-└── crates/
-    ├── core/                  # Domain types & extension traits
-    │   └── src/
-    │       ├── types.rs       # Opportunity, Draft, Application, Contact, etc.
-    │       ├── traits.rs      # Source, Tool, Hook, Channel traits
-    │       ├── approval.rs    # ApprovalGate & Approved<T> (compile-time safety)
-    │       ├── evidence.rs    # Evidence & EvidenceBank (keyword + cosine search)
-    │       ├── profile.rs     # UserProfile, Experience, Project, Education
-    │       ├── events.rs      # PipelineEvent & EventKind
-    │       └── error.rs       # CoreError (thiserror)
-    │
-    ├── llm/                   # LLM provider abstraction
-    │   └── src/
-    │       ├── provider.rs    # LlmProvider trait, ChatMessage, CompletionRequest
-    │       ├── openai.rs      # OpenAI-compatible (OpenAI, OpenRouter, Gemini, Ollama)
-    │       ├── anthropic.rs   # Anthropic Claude adapter
-    │       ├── faux.rs        # Deterministic FauxProvider (offline testing)
-    │       ├── factory.rs     # build_provider() factory
-    │       └── config.rs      # LlmConfig, LlmRole
-    │
-    ├── store/                 # SQLite persistence
-    │   ├── migrations/
-    │   │   ├── 001_initial.sql         # Core schema (10 tables)
-    │   │   └── 002_outreach_tracking.sql  # Tracking extensions (4 tables)
-    │   └── src/
-    │       ├── db.rs          # Database connection (WAL mode)
-    │       ├── models.rs      # Row types for sqlx
-    │       └── repos/         # 14 typed repositories
-    │           ├── opportunity_repo.rs
-    │           ├── draft_repo.rs
-    │           ├── application_repo.rs
-    │           ├── evidence_repo.rs
-    │           ├── profile_repo.rs
-    │           ├── contact_repo.rs
-    │           ├── dossier_repo.rs
-    │           ├── sent_message_repo.rs
-    │           ├── followup_repo.rs
-    │           ├── answer_bank_repo.rs
-    │           ├── pipeline_state_repo.rs
-    │           ├── audit_repo.rs
-    │           └── stats_repo.rs
-    │
-    ├── sources/               # Discovery sources
-    │   └── src/
-    │       ├── yc.rs          # YC Directory (yc-oss JSON API)
-    │       ├── hn.rs          # HN Algolia ("Who is hiring")
-    │       ├── ats.rs         # Greenhouse, Lever, Ashby, Workable
-    │       ├── rss.rs         # RSS/Atom feeds (feed-rs)
-    │       └── faux.rs        # FauxSource (offline testing)
-    │
-    ├── outreach/              # Scoring, research, drafting, email
-    │   └── src/
-    │       ├── scorer.rs      # OpportunityScorer (prompt-injection hardened)
-    │       ├── dossier.rs     # DossierResearcher (HTTP + read-only MCP tools)
-    │       ├── drafter.rs     # MessageDrafter (2-pass evidence-verified)
-    │       ├── followup.rs    # FollowupGenerator
-    │       ├── gmail.rs       # GmailClient (OAuth2) & MockEmailSender
-    │       └── hooks.rs       # SelectionCoachHook & HookRegistry
-    │
-    ├── apply/                 # ATS form-filling
-    │   └── src/
-    │       ├── adapters.rs    # Greenhouse, Lever, Ashby adapters
-    │       ├── browser.rs     # PlaywrightSidecar & MockBrowserDriver
-    │       ├── questions.rs   # Field resolver & sensitive question detector
-    │       └── submitter.rs   # submit_application(driver, Approved<SubmitRequest>)
-    │
-    ├── channels/              # Communication channels
-    │   └── src/
-    │       ├── telegram.rs    # TelegramChannel (teloxide, approval cards)
-    │       ├── approval_card.rs  # HTML card formatters
-    │       ├── digest.rs      # Daily digest formatter
-    │       └── mock.rs        # MockChannel (testing)
-    │
-    ├── pipeline/              # Durable state machine
-    │   └── src/
-    │       ├── engine.rs      # Pipeline (Discover→Dedupe→Score→...→Digest)
-    │       ├── scheduler.rs   # tokio-cron-scheduler jobs
-    │       └── mcp_backend.rs # DatabaseMcpBackend
-    │
-    ├── plugin-api/            # Frozen extension API
-    │   └── src/
-    │       ├── lib.rs         # Public API surface (v0.1.0)
-    │       ├── registry.rs    # PluginRegistry, ToolSafety, PluginManifest
-    │       └── mcp.rs         # McpClientManager, McpToolAdapter, GetHiredMcpServer
-    │
-    └── cli/                   # Binary & user interface
-        └── src/
-            ├── main.rs        # CLI entry point & command routing
-            ├── lib.rs         # clap command definitions
-            ├── config.rs      # AppConfig (figment layered TOML/env)
-            ├── chat.rs        # Interactive chat REPL (/commands + LLM)
-            ├── tui.rs         # 7-tab ratatui TUI dashboard
-            ├── profile.rs     # Profile ingestion helpers
-            └── runtime.rs     # Pipeline/registry wiring
-```
-
----
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including:
-
-- Development environment setup
-- Architecture overview with crate dependency graph
-- How to add new sources, hooks, channels, and ATS adapters
-- Code style guidelines
-- Testing with mock/faux providers
-- Pull request process
-
-### Quick Development Checklist
+The example uses the [official Fetch MCP server](https://github.com/modelcontextprotocol/servers/blob/main/src/fetch/README.md); install `uv`/`uvx` before enabling it. The exposed stdio MCP server is read-only: status, opportunities, evidence, drafts, applications, and answer-bank inspection. See [architecture](docs/architecture.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-# Build
-cargo build --workspace
-
-# Lint (must pass with zero warnings)
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-
-# Format
-cargo fmt --all
-
-# Test
 cargo test --workspace
-
-# Validate Playwright sidecar
-node -c sidecar/playwright/index.mjs
+node --check sidecar/playwright/index.mjs
+cd sidecar/playwright && npm test
 ```
 
----
+An optional real-model/mock-action smoke test is deliberately excluded from normal offline tests:
 
-## Roadmap & License
+```bash
+GET_HIRED_SMOKE_PROVIDER=ollama \
+GET_HIRED_SMOKE_MODEL=YOUR_INSTALLED_CHAT_MODEL \
+cargo test -p get-hired-outreach --test model_smoke -- --ignored --nocapture
+```
 
-### Implemented Foundation Milestones
+Set `GET_HIRED_SMOKE_BASE_URL` or `GET_HIRED_SMOKE_API_KEY` when needed. This test calls the selected real model and routes delivery exclusively to an in-memory mock email sender. It does not validate a live employer portal or send real mail.
 
-- [x] **Goal 1:** Workspace skeleton, LLM providers, SQLite schema, profile & evidence ingestion, CLI/TUI foundation
-- [x] **Goal 2:** Multi-source discovery, scoring, dossier research, Telegram digest, cron scheduler
-- [x] **Goal 3:** Evidence-verified drafting, approval gates, Gmail OAuth2, follow-up tracking
-- [x] **Goal 4:** ATS form-filling (Greenhouse, Lever, Ashby), answer bank, CAPTCHA handoff
-- [x] **Goal 5:** Plugin API freeze (`v0.1.0`), MCP client/server integration
+## License
 
-These milestones describe existing components, not completion of the always-on agent vision or a guarantee of live portal reliability.
+MIT.
 
-### Always-On Agent Roadmap
+## Verification
 
-- [x] Poll public GitHub repositories and recent contribution events with durable checkpoints, pagination, and ETag caching.
-- [ ] Analyze repository content and support broader authorized contribution history.
-- [x] Detect configured resume content changes and atomically refresh evidence while preserving explicit preferences and safety policy.
-- [ ] Add richer profile version history and PDF/DOCX parsing.
-- [x] Record approvals/skips/edits and apply inspectable, resettable company-level matching signals.
-- [ ] Learn role/skill preferences, draft style, and outcomes across companies.
-- [ ] Trigger useful suggestions from profile changes, skill gaps, and newly matching opportunities.
-- [ ] Verify founder/hiring-team contact details and add approval-gated DM delivery or an explicit manual handoff.
-- [ ] Separate outreach and application progress so a matching opportunity can support both workflows.
-- [ ] Bind approvals to the correct browser session and form; recover after restart and verify successful submissions.
-- [ ] Block or explicitly flag unverifiable drafts and incomplete forms rather than reporting successful work.
-- [ ] Add capability/context checks, provider-specific token budgeting, and configurable inference timeouts.
-- [ ] Add real-model/mock-action smoke tests and broaden provider adapters and integration coverage.
-- [ ] Unify configuration precedence and add user-configurable watcher scope, cadence, and learning controls.
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --locked --bin get-hired
+python3 scripts/smoke.py
+cd sidecar/playwright && npm ci && npx playwright install chromium && npm test
+```
 
-### Recent Additions
-
-- Interactive chat REPL (`get-hired chat`) with `/` slash commands
-- 6 bug fixes from codebase audit
-- Comprehensive documentation (README, CONTRIBUTING.md, config.example.toml)
-
-### License
-
-MIT
+The isolated smoke test exercises onboarding, a full offline pass, dry-run approval, configuration overrides, the single-instance service lock, and graceful SIGTERM shutdown. Browser tests use local fixture forms in real Chromium. The optional real-model test in `crates/outreach/tests` makes inference requests with mock email delivery; authenticated Gmail, Telegram, private GitHub, and employer portals need your own credentials and an integration check in your deployment.

@@ -35,9 +35,10 @@ impl McpWorkspaceBackend for DatabaseMcpBackend {
         let evidence_count = EvidenceRepo::all(self.db.pool()).await?.len();
         let opp_total = OpportunityRepo::count_total(self.db.pool()).await?;
         let stage_counts = OpportunityRepo::count_by_stage(self.db.pool()).await?;
-        let pending_drafts = DraftRepo::by_status(self.db.pool(), DraftStatus::PendingApproval, 500)
-            .await?
-            .len();
+        let pending_drafts =
+            DraftRepo::by_status(self.db.pool(), DraftStatus::PendingApproval, 500)
+                .await?
+                .len();
         let sent_count = SentMessageRepo::recent(self.db.pool(), 500).await?.len();
         let reply_count = SentMessageRepo::count_replies(self.db.pool()).await?;
         let recent_apps = ApplicationRepo::recent(self.db.pool(), 500).await?;
@@ -175,7 +176,8 @@ impl McpWorkspaceBackend for DatabaseMcpBackend {
                     "skipped" => ApplicationStatus::Skipped,
                     other => anyhow::bail!("Unknown application status '{}'", other),
                 };
-                let items = ApplicationRepo::by_status(self.db.pool(), parsed, limit as i64).await?;
+                let items =
+                    ApplicationRepo::by_status(self.db.pool(), parsed, limit as i64).await?;
                 serde_json::to_value(items)?
             }
             None => {
@@ -186,7 +188,9 @@ impl McpWorkspaceBackend for DatabaseMcpBackend {
     }
 
     async fn list_answer_bank(&self) -> anyhow::Result<Value> {
-        Ok(serde_json::to_value(AnswerBankRepo::all(self.db.pool()).await?)?)
+        Ok(serde_json::to_value(
+            AnswerBankRepo::all(self.db.pool()).await?,
+        )?)
     }
 }
 
@@ -241,7 +245,9 @@ mod tests {
         let mut args = serde_json::Map::new();
         args.insert("query".into(), serde_json::json!("Rust"));
         let ev = client
-            .call_tool(rmcp::model::CallToolRequestParams::new("search_evidence").with_arguments(args))
+            .call_tool(
+                rmcp::model::CallToolRequestParams::new("search_evidence").with_arguments(args),
+            )
             .await
             .unwrap();
         let ev_txt = match &ev.content[0] {
