@@ -18,7 +18,7 @@ impl FollowupRepo {
         sqlx::query(
             r#"INSERT INTO followups
             (id, draft_id, contact_id, followup_number, scheduled_at, status)
-            VALUES (?1, ?2, ?3, ?4, ?5, 'scheduled')"#,
+            SELECT ?1, ?2, ?3, ?4, ?5, 'scheduled' WHERE NOT EXISTS (SELECT 1 FROM followups WHERE draft_id=?2 AND contact_id=?3 AND followup_number=?4)"#,
         )
         .bind(id)
         .bind(draft_id)
@@ -83,7 +83,9 @@ mod tests {
     use crate::repos::{ContactRepo, DraftRepo, OpportunityRepo};
     use crate::Database;
     use chrono::Utc;
-    use get_hired_core::types::{Contact, Draft, DraftStatus, Id, MessageChannel, Opportunity, SourceKind};
+    use get_hired_core::types::{
+        Contact, Draft, DraftStatus, Id, MessageChannel, Opportunity, SourceKind,
+    };
 
     #[tokio::test]
     async fn test_followup_schedule_due_and_cancel() {

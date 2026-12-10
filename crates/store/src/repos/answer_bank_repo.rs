@@ -62,13 +62,20 @@ mod tests {
     #[tokio::test]
     async fn test_answer_bank_roundtrip() {
         let db = Database::in_memory().await.unwrap();
-        AnswerBankRepo::upsert(db.pool(), "ans-1", "work authorization", "Yes, authorized", true)
-            .await
-            .unwrap();
+        AnswerBankRepo::upsert(
+            db.pool(),
+            "ans-1",
+            "work authorization",
+            "Yes, authorized",
+            true,
+        )
+        .await
+        .unwrap();
 
-        let matches = AnswerBankRepo::find_matching(db.pool(), "Do you require work authorization?")
-            .await
-            .unwrap();
+        let matches =
+            AnswerBankRepo::find_matching(db.pool(), "Do you require work authorization?")
+                .await
+                .unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].answer, "Yes, authorized");
         assert!(matches[0].is_sensitive);

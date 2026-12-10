@@ -60,7 +60,9 @@ impl ContactRepo {
         Ok(rows
             .into_iter()
             .map(|r| Contact {
-                id: uuid::Uuid::parse_str(&r.id).map(Id).unwrap_or_else(|_| Id::new()),
+                id: uuid::Uuid::parse_str(&r.id)
+                    .map(Id)
+                    .unwrap_or_else(|_| Id::new()),
                 name: r.name,
                 email: r.email,
                 linkedin: r.linkedin,

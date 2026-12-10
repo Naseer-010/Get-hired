@@ -39,6 +39,32 @@ impl DraftRepo {
         Ok(())
     }
 
+    /// Replace an unsent draft and invalidate its old approval as one database commit.
+    pub async fn replace_pending(
+        pool: &Pool<Sqlite>,
+        old_id: &str,
+        draft: &Draft,
+    ) -> Result<(), StoreError> {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let changed = sqlx::query(
+            "UPDATE drafts SET status='skipped' WHERE id=? AND status NOT IN ('sent','skipped')",
+        )
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed != 1 {
+            return Err(StoreError::NotFound("Draft is no longer pending".into()));
+        }
+        sqlx::query("INSERT INTO drafts(id,opportunity_id,contact_id,channel,subject,body,evidence_refs,hook,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+            .bind(draft.id.to_string()).bind(draft.opportunity_id.to_string()).bind(draft.contact_id.to_string())
+            .bind(draft.channel.as_str()).bind(&draft.subject).bind(&draft.body)
+            .bind(serde_json::to_string(&draft.evidence_refs.iter().map(ToString::to_string).collect::<Vec<_>>())?)
+            .bind(&draft.hook).bind(draft.status.as_str()).bind(draft.created_at.to_rfc3339()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Fetch a single draft by ID.
     pub async fn get_by_id(pool: &Pool<Sqlite>, id: &str) -> Result<Draft, StoreError> {
         let row = sqlx::query_as::<_, DraftRow>("SELECT * FROM drafts WHERE id = ?1")
@@ -66,14 +92,25 @@ impl DraftRepo {
         rows.iter().map(Self::row_to_domain).collect()
     }
 
+    /// Filter delivered cards before limiting the queue, so large pending backlogs make progress.
+    pub async fn unnotified(
+        pool: &Pool<Sqlite>,
+        status: DraftStatus,
+        dry_run: bool,
+        limit: i64,
+    ) -> Result<Vec<Draft>, StoreError> {
+        let rows=sqlx::query_as::<_,DraftRow>("SELECT d.* FROM drafts d WHERE d.status=? AND NOT EXISTS(SELECT 1 FROM monitor_state m WHERE m.key='notified:d:'||d.id||':'||?) ORDER BY d.rowid ASC LIMIT ?")
+            .bind(status.as_str()).bind(dry_run.to_string()).bind(limit).fetch_all(pool).await?;
+        rows.iter().map(Self::row_to_domain).collect()
+    }
+
     /// Fetch recent drafts across all statuses.
     pub async fn recent(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<DraftRow>, StoreError> {
-        let rows = sqlx::query_as::<_, DraftRow>(
-            "SELECT * FROM drafts ORDER BY rowid DESC LIMIT ?1",
-        )
-        .bind(limit)
-        .fetch_all(pool)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, DraftRow>("SELECT * FROM drafts ORDER BY rowid DESC LIMIT ?1")
+                .bind(limit)
+                .fetch_all(pool)
+                .await?;
         Ok(rows)
     }
 
@@ -118,6 +155,7 @@ impl DraftRepo {
         body: &str,
         status: DraftStatus,
     ) -> Result<(), StoreError> {
+        let mut tx = pool.begin().await?;
         let result = sqlx::query(
             "UPDATE drafts SET subject = COALESCE(?1, subject), body = ?2, status = ?3 WHERE id = ?4",
         )
@@ -125,12 +163,18 @@ impl DraftRepo {
         .bind(body)
         .bind(status.as_str())
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
 
         if result.rows_affected() == 0 {
             return Err(StoreError::NotFound(format!("Draft {} not found", id)));
         }
+        sqlx::query("DELETE FROM monitor_state WHERE key IN (?,?)")
+            .bind(format!("notified:d:{id}:true"))
+            .bind(format!("notified:d:{id}:false"))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -251,5 +295,78 @@ mod tests {
         );
 
         db.close().await;
+    }
+}
+
+#[cfg(test)]
+mod notification_queue_tests {
+    use super::*;
+    use crate::{
+        repos::{ContactRepo, LearningRepo, OpportunityRepo},
+        Database,
+    };
+    use get_hired_core::types::{Contact, Opportunity, SourceKind};
+    #[tokio::test]
+    async fn undelivered_cards_after_one_hundred_delivered_drafts_are_not_starved_and_edits_requeue(
+    ) {
+        let db = Database::in_memory().await.unwrap();
+        let opp = Opportunity::new("Engineer", "Queue", SourceKind::Manual);
+        OpportunityRepo::insert(db.pool(), &opp).await.unwrap();
+        let contact = Contact::new("Founder");
+        ContactRepo::upsert(db.pool(), &contact).await.unwrap();
+        let mut last_id = String::new();
+        let mut first_id = String::new();
+        for n in 0..101 {
+            let draft = Draft {
+                id: Id::new(),
+                opportunity_id: opp.id,
+                contact_id: contact.id,
+                channel: MessageChannel::Email,
+                subject: None,
+                body: format!("Draft {n}"),
+                evidence_refs: vec![],
+                hook: None,
+                status: DraftStatus::PendingApproval,
+                created_at: Utc::now(),
+            };
+            DraftRepo::insert(db.pool(), &draft).await.unwrap();
+            if n == 0 {
+                first_id = draft.id.to_string();
+            }
+            if n < 100 {
+                for mode in [true, false] {
+                    LearningRepo::set_state(
+                        db.pool(),
+                        &format!("notified:d:{}:{mode}", draft.id),
+                        "delivered",
+                    )
+                    .await
+                    .unwrap();
+                }
+            } else {
+                last_id = draft.id.to_string();
+            }
+        }
+        let queue = DraftRepo::unnotified(db.pool(), DraftStatus::PendingApproval, false, 100)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id.to_string(), last_id);
+        DraftRepo::update_body_and_status(
+            db.pool(),
+            &first_id,
+            None,
+            "Edited",
+            DraftStatus::Edited,
+        )
+        .await
+        .unwrap();
+        for mode in [true, false] {
+            let queue = DraftRepo::unnotified(db.pool(), DraftStatus::Edited, mode, 1)
+                .await
+                .unwrap();
+            assert_eq!(queue.len(), 1);
+            assert_eq!(queue[0].id.to_string(), first_id);
+        }
     }
 }

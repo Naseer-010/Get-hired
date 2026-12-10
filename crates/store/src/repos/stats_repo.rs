@@ -46,9 +46,18 @@ mod tests {
     #[tokio::test]
     async fn test_daily_stats_increment() {
         let db = Database::in_memory().await.unwrap();
-        assert_eq!(DailyStatsRepo::get_today(db.pool(), "emails_sent").await.unwrap(), 0);
-        let v1 = DailyStatsRepo::increment_today(db.pool(), "emails_sent", 1).await.unwrap();
-        let v2 = DailyStatsRepo::increment_today(db.pool(), "emails_sent", 2).await.unwrap();
+        assert_eq!(
+            DailyStatsRepo::get_today(db.pool(), "emails_sent")
+                .await
+                .unwrap(),
+            0
+        );
+        let v1 = DailyStatsRepo::increment_today(db.pool(), "emails_sent", 1)
+            .await
+            .unwrap();
+        let v2 = DailyStatsRepo::increment_today(db.pool(), "emails_sent", 2)
+            .await
+            .unwrap();
         assert_eq!(v1, 1);
         assert_eq!(v2, 3);
         db.close().await;

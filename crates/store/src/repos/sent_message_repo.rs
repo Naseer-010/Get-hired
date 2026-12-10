@@ -21,7 +21,7 @@ impl SentMessageRepo {
         sqlx::query(
             r#"INSERT INTO sent_messages
             (id, draft_id, opportunity_id, contact_id, recipient_email, gmail_message_id, gmail_thread_id)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"#,
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM sent_messages WHERE draft_id=?2)"#,
         )
         .bind(id)
         .bind(draft_id)
@@ -84,6 +84,26 @@ impl SentMessageRepo {
         Ok(())
     }
 
+    /// Resolve the actual campaign thread without a global recent-message window.
+    pub async fn thread_for_contact(
+        pool: &Pool<Sqlite>,
+        opportunity_id: &str,
+        contact_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(sqlx::query_scalar("SELECT gmail_thread_id FROM sent_messages WHERE opportunity_id=? AND contact_id=? AND gmail_thread_id IS NOT NULL ORDER BY sent_at DESC,rowid DESC LIMIT 1")
+            .bind(opportunity_id).bind(contact_id).fetch_optional(pool).await?)
+    }
+
+    /// Locate the original sent message without truncating older campaigns to a global window.
+    pub async fn original_for_contact(
+        pool: &Pool<Sqlite>,
+        opportunity_id: &str,
+        contact_id: &str,
+    ) -> Result<Option<SentMessageRow>, StoreError> {
+        Ok(sqlx::query_as("SELECT * FROM sent_messages WHERE opportunity_id=? AND contact_id=? ORDER BY sent_at ASC,rowid ASC LIMIT 1")
+            .bind(opportunity_id).bind(contact_id).fetch_optional(pool).await?)
+    }
+
     /// Return recent sent messages (for daily digest & TUI).
     pub async fn recent(
         pool: &Pool<Sqlite>,
@@ -115,7 +135,9 @@ mod tests {
     use crate::repos::{ContactRepo, DraftRepo, OpportunityRepo};
     use crate::Database;
     use chrono::Utc;
-    use get_hired_core::types::{Contact, Draft, DraftStatus, Id, MessageChannel, Opportunity, SourceKind};
+    use get_hired_core::types::{
+        Contact, Draft, DraftStatus, Id, MessageChannel, Opportunity, SourceKind,
+    };
 
     #[tokio::test]
     async fn test_sent_messages_dedupe_and_reply_tracking() {
@@ -140,11 +162,13 @@ mod tests {
         };
         DraftRepo::insert(db.pool(), &draft).await.unwrap();
 
-        assert!(
-            !SentMessageRepo::has_contacted(db.pool(), &contact.id.to_string(), "founder@acme.io")
-                .await
-                .unwrap()
-        );
+        assert!(!SentMessageRepo::has_contacted(
+            db.pool(),
+            &contact.id.to_string(),
+            "founder@acme.io"
+        )
+        .await
+        .unwrap());
 
         SentMessageRepo::record_sent(
             db.pool(),
@@ -159,17 +183,45 @@ mod tests {
         .await
         .unwrap();
 
+        assert_eq!(
+            SentMessageRepo::thread_for_contact(
+                db.pool(),
+                &opp.id.to_string(),
+                &contact.id.to_string()
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("thread-1")
+        );
+        assert!(SentMessageRepo::thread_for_contact(
+            db.pool(),
+            "different-opportunity",
+            &contact.id.to_string()
+        )
+        .await
+        .unwrap()
+        .is_none());
         assert!(
             SentMessageRepo::has_contacted(db.pool(), "other-id", "FOUNDER@ACME.IO")
                 .await
                 .unwrap()
         );
-        assert_eq!(SentMessageRepo::awaiting_reply(db.pool()).await.unwrap().len(), 1);
+        assert_eq!(
+            SentMessageRepo::awaiting_reply(db.pool())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
         SentMessageRepo::mark_reply_detected(db.pool(), "sent-1", "Sounds great, let's chat!")
             .await
             .unwrap();
-        assert!(SentMessageRepo::awaiting_reply(db.pool()).await.unwrap().is_empty());
+        assert!(SentMessageRepo::awaiting_reply(db.pool())
+            .await
+            .unwrap()
+            .is_empty());
         assert_eq!(SentMessageRepo::count_replies(db.pool()).await.unwrap(), 1);
 
         db.close().await;

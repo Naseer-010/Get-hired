@@ -28,3 +28,6 @@ pub use stats_repo::DailyStatsRepo;
 
 pub mod learning_repo;
 pub use learning_repo::LearningRepo;
+
+pub mod action_repo;
+pub use action_repo::ActionRepo;

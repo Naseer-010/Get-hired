@@ -15,25 +15,22 @@ impl AuditRepo {
         data: Option<&Value>,
     ) -> Result<(), StoreError> {
         let data_str = data.map(|d| d.to_string());
-        sqlx::query(
-            "INSERT INTO audit_log (event_kind, opportunity_id, data) VALUES (?1, ?2, ?3)",
-        )
-        .bind(event_kind)
-        .bind(opportunity_id)
-        .bind(&data_str)
-        .execute(pool)
-        .await?;
+        sqlx::query("INSERT INTO audit_log (event_kind, opportunity_id, data) VALUES (?1, ?2, ?3)")
+            .bind(event_kind)
+            .bind(opportunity_id)
+            .bind(&data_str)
+            .execute(pool)
+            .await?;
         Ok(())
     }
 
     /// Get recent audit log entries.
     pub async fn recent(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<AuditLogRow>, StoreError> {
-        let rows = sqlx::query_as::<_, AuditLogRow>(
-            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?1",
-        )
-        .bind(limit)
-        .fetch_all(pool)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, AuditLogRow>("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?1")
+                .bind(limit)
+                .fetch_all(pool)
+                .await?;
         Ok(rows)
     }
 
@@ -80,8 +77,19 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].event_kind, "email_sent");
 
-        assert_eq!(AuditRepo::count_today(db.pool(), "email_sent").await.unwrap(), 1);
-        assert_eq!(AuditRepo::by_kind(db.pool(), "profile_ingested").await.unwrap().len(), 1);
+        assert_eq!(
+            AuditRepo::count_today(db.pool(), "email_sent")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            AuditRepo::by_kind(db.pool(), "profile_ingested")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
         db.close().await;
     }

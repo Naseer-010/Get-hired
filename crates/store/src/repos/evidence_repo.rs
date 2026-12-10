@@ -69,7 +69,11 @@ impl EvidenceRepo {
 
     /// Load all persisted evidence rows into an in-memory [`EvidenceBank`].
     pub async fn load_bank(pool: &Pool<Sqlite>) -> Result<EvidenceBank, StoreError> {
-        let rows = Self::all(pool).await?;
+        Ok(Self::bank_from_rows(Self::all(pool).await?))
+    }
+
+    /// Reuse evidence decoding when callers require a shared SQLite read snapshot.
+    pub(crate) fn bank_from_rows(rows: Vec<EvidenceRow>) -> EvidenceBank {
         let mut bank = EvidenceBank::new();
         for row in rows {
             let id = uuid::Uuid::parse_str(&row.id)
@@ -86,16 +90,15 @@ impl EvidenceRepo {
             }
             bank.add(ev);
         }
-        Ok(bank)
+        bank
     }
 
     /// Get all evidence entries.
     pub async fn all(pool: &Pool<Sqlite>) -> Result<Vec<EvidenceRow>, StoreError> {
-        let rows = sqlx::query_as::<_, EvidenceRow>(
-            "SELECT * FROM evidence ORDER BY created_at DESC",
-        )
-        .fetch_all(pool)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, EvidenceRow>("SELECT * FROM evidence ORDER BY created_at DESC")
+                .fetch_all(pool)
+                .await?;
         Ok(rows)
     }
 
@@ -104,12 +107,10 @@ impl EvidenceRepo {
         pool: &Pool<Sqlite>,
         category: &str,
     ) -> Result<Vec<EvidenceRow>, StoreError> {
-        let rows = sqlx::query_as::<_, EvidenceRow>(
-            "SELECT * FROM evidence WHERE category = ?1",
-        )
-        .bind(category)
-        .fetch_all(pool)
-        .await?;
+        let rows = sqlx::query_as::<_, EvidenceRow>("SELECT * FROM evidence WHERE category = ?1")
+            .bind(category)
+            .fetch_all(pool)
+            .await?;
         Ok(rows)
     }
 
@@ -145,9 +146,9 @@ fn parse_category(s: &str) -> EvidenceCategory {
         "achievement" => EvidenceCategory::Achievement,
         "open_source" => EvidenceCategory::OpenSource,
         "publication" => EvidenceCategory::Publication,
-        other => EvidenceCategory::Custom(
-            other.strip_prefix("custom:").unwrap_or(other).to_string(),
-        ),
+        other => {
+            EvidenceCategory::Custom(other.strip_prefix("custom:").unwrap_or(other).to_string())
+        }
     }
 }
 
@@ -172,7 +173,9 @@ mod tests {
 
         EvidenceRepo::replace_bank(db.pool(), &bank).await.unwrap();
 
-        let rows = EvidenceRepo::by_category(db.pool(), "project").await.unwrap();
+        let rows = EvidenceRepo::by_category(db.pool(), "project")
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
 
         let hits = EvidenceRepo::search(db.pool(), "SQLite").await.unwrap();

@@ -39,12 +39,11 @@ impl DossierRepo {
         pool: &Pool<Sqlite>,
         opportunity_id: &str,
     ) -> Result<Option<Dossier>, StoreError> {
-        let row = sqlx::query_as::<_, DossierRow>(
-            "SELECT * FROM dossiers WHERE opportunity_id = ?1",
-        )
-        .bind(opportunity_id)
-        .fetch_optional(pool)
-        .await?;
+        let row =
+            sqlx::query_as::<_, DossierRow>("SELECT * FROM dossiers WHERE opportunity_id = ?1")
+                .bind(opportunity_id)
+                .fetch_optional(pool)
+                .await?;
 
         row.map(|r| row_to_domain(&r)).transpose()
     }
@@ -123,7 +122,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(loaded.hook.as_deref(), Some("Saw your v0.2 kernel benchmark post on HN"));
+        assert_eq!(
+            loaded.hook.as_deref(),
+            Some("Saw your v0.2 kernel benchmark post on HN")
+        );
         assert_eq!(loaded.tech_stack, vec!["Rust", "CUDA"]);
 
         db.close().await;

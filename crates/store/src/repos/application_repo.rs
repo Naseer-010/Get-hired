@@ -87,6 +87,29 @@ impl ApplicationRepo {
         rows.iter().map(Self::row_to_domain).collect()
     }
 
+    /// Pending approval cards not yet delivered in this execution mode.
+    pub async fn unnotified(
+        pool: &Pool<Sqlite>,
+        status: ApplicationStatus,
+        dry_run: bool,
+        limit: i64,
+    ) -> Result<Vec<Application>, StoreError> {
+        let rows=sqlx::query_as::<_,ApplicationRow>("SELECT a.* FROM applications a WHERE a.status=? AND NOT EXISTS(SELECT 1 FROM monitor_state m WHERE m.key='notified:a:'||a.id||':'||?) ORDER BY a.rowid ASC LIMIT ?")
+            .bind(status.as_str()).bind(dry_run.to_string()).bind(limit).fetch_all(pool).await?;
+        rows.iter().map(Self::row_to_domain).collect()
+    }
+
+    /// Retry only undelivered question/CAPTCHA/attention alerts before applying the batch limit.
+    pub async fn attention_queue(
+        pool: &Pool<Sqlite>,
+        status: ApplicationStatus,
+        limit: i64,
+    ) -> Result<Vec<Application>, StoreError> {
+        let rows=sqlx::query_as::<_,ApplicationRow>("WITH paused AS (SELECT a.*,CASE WHEN json_type(CASE WHEN json_valid(a.form_data) THEN a.form_data ELSE '{}' END,'$.__pending_question')='text' THEN 'question:'||a.id||':'||json_extract(a.form_data,'$.__pending_question') WHEN json_extract(CASE WHEN json_valid(a.form_data) THEN a.form_data ELSE '{}' END,'$.__captcha')=1 THEN 'captcha:'||a.id ELSE 'attention:'||a.id||':'||a.status END AS notification_key FROM applications a WHERE a.status=?) SELECT a.* FROM paused a WHERE NOT EXISTS(SELECT 1 FROM monitor_state m WHERE m.key=a.notification_key) ORDER BY a.created_at ASC LIMIT ?")
+            .bind(status.as_str()).bind(limit).fetch_all(pool).await?;
+        rows.iter().map(Self::row_to_domain).collect()
+    }
+
     /// Update an application's status and optional submitted timestamp.
     pub async fn update_status(
         pool: &Pool<Sqlite>,
@@ -104,7 +127,10 @@ impl ApplicationRepo {
         .await?;
 
         if res.rows_affected() == 0 {
-            return Err(StoreError::NotFound(format!("Application {} not found", id)));
+            return Err(StoreError::NotFound(format!(
+                "Application {} not found",
+                id
+            )));
         }
         Ok(())
     }
@@ -129,7 +155,10 @@ impl ApplicationRepo {
         .await?;
 
         if res.rows_affected() == 0 {
-            return Err(StoreError::NotFound(format!("Application {} not found", id)));
+            return Err(StoreError::NotFound(format!(
+                "Application {} not found",
+                id
+            )));
         }
         Ok(())
     }
@@ -233,10 +262,17 @@ mod tests {
         );
 
         let now = Utc::now().to_rfc3339();
-        ApplicationRepo::update_status(db.pool(), &app_id, ApplicationStatus::Submitted, Some(&now))
+        ApplicationRepo::update_status(
+            db.pool(),
+            &app_id,
+            ApplicationStatus::Submitted,
+            Some(&now),
+        )
+        .await
+        .unwrap();
+        let loaded = ApplicationRepo::get_by_id(db.pool(), &app_id)
             .await
             .unwrap();
-        let loaded = ApplicationRepo::get_by_id(db.pool(), &app_id).await.unwrap();
         assert_eq!(loaded.status, ApplicationStatus::Submitted);
         assert!(loaded.submitted_at.is_some());
 
