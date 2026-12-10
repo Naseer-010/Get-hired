@@ -78,7 +78,22 @@ pub fn match_standard_profile_field(
         field.name.as_deref().unwrap_or("").to_lowercase()
     );
 
-    if field.field_type == "file" || hay.contains("resume") || hay.contains("cv") {
+    if is_sensitive_question(&hay) {
+        return None;
+    }
+    if field.field_type == "file"
+        && !(hay.contains("resume") || hay.split_whitespace().any(|s| s == "cv"))
+    {
+        // A cover letter or portfolio upload must never receive the resume by accident.
+        return None;
+    }
+    if matches!(field.field_type.as_str(), "checkbox" | "radio") {
+        return None;
+    }
+    if field.field_type == "file"
+        || hay.contains("resume")
+        || hay.split_whitespace().any(|s| s == "cv")
+    {
         return profile
             .resume_path
             .as_deref()
@@ -166,9 +181,63 @@ pub async fn resolve_form_fields(
             continue;
         }
 
-        // Check saved AnswerBank
-        if let Some(ans) = find_answer_in_bank(saved_answers, &field.label) {
+        // Only explicit saved answers may select consent, personal facts, or uploads.
+        if let Some(mut ans) = find_answer_in_bank(saved_answers, &field.label) {
             let kind = kind_for_field(field);
+            if kind == FillKind::Radio {
+                let matches = |f: &FormFieldSnapshot| {
+                    f.options
+                        .iter()
+                        .any(|o| o.trim().eq_ignore_ascii_case(ans.trim()))
+                };
+                if !matches(field) {
+                    // Only fill the selected sibling, never attempt to fill() a radio input.
+                    let selected_sibling = fields
+                        .iter()
+                        .any(|f| f.field_type == "radio" && f.name == field.name && matches(f));
+                    if selected_sibling {
+                        continue;
+                    }
+                    missing.push(MissingQuestion {
+                        selector: field.selector.clone(),
+                        question: field.label.clone(),
+                        is_sensitive: is_sensitive_question(&field.label),
+                        options: field.options.clone(),
+                    });
+                    continue;
+                }
+                ans = "true".into();
+            } else if kind == FillKind::Checkbox {
+                ans = match ans.trim().to_lowercase().as_str() {
+                    "true" | "yes" | "on" | "agree" | "i agree" => "true".into(),
+                    "false" | "no" | "off" | "disagree" | "i disagree" => "false".into(),
+                    _ => {
+                        missing.push(MissingQuestion {
+                            selector: field.selector.clone(),
+                            question: field.label.clone(),
+                            is_sensitive: is_sensitive_question(&field.label),
+                            options: field.options.clone(),
+                        });
+                        continue;
+                    }
+                };
+            } else if kind == FillKind::Select {
+                if let Some(option) = field
+                    .options
+                    .iter()
+                    .find(|o| o.trim().eq_ignore_ascii_case(ans.trim()))
+                {
+                    ans = option.clone();
+                } else {
+                    missing.push(MissingQuestion {
+                        selector: field.selector.clone(),
+                        question: field.label.clone(),
+                        is_sensitive: is_sensitive_question(&field.label),
+                        options: field.options.clone(),
+                    });
+                    continue;
+                }
+            }
             summary.insert(field.label.clone(), Value::String(ans.clone()));
             actions.push(FillAction {
                 selector: field.selector.clone(),
@@ -236,7 +305,10 @@ pub async fn resolve_form_fields(
 }
 
 fn find_answer_in_bank(saved: &[AnswerBankRow], label: &str) -> Option<String> {
-    let q_lower = label.to_lowercase();
+    let q_lower = label.trim().to_lowercase();
+    if q_lower.is_empty() {
+        return None;
+    }
     saved.iter().find_map(|r| {
         let pat = r.question_pattern.trim().to_lowercase();
         if !pat.is_empty() && (q_lower.contains(&pat) || pat.contains(&q_lower)) {
@@ -305,15 +377,8 @@ async fn answer_from_evidence(
         }
     }
 
-    // Graceful fallback if FauxProvider returned default text instead of JSON
-    let fallback = resp.content.trim();
-    if fallback.is_empty() {
-        Ok(AnswerOutcome::Unknown)
-    } else {
-        Ok(AnswerOutcome::Answered(
-            fallback.chars().take(500).collect(),
-        ))
-    }
+    // Malformed or unstructured model output is never evidence for a personal claim.
+    Ok(AnswerOutcome::Unknown)
 }
 
 fn strip_json_fences(raw: &str) -> &str {
@@ -333,7 +398,6 @@ fn strip_json_fences(raw: &str) -> &str {
 
 #[derive(Debug, Deserialize)]
 struct LlmQuestionAnswer {
-    #[serde(default)]
     unknown: bool,
     #[serde(default)]
     answer: Option<String>,
@@ -345,6 +409,98 @@ mod tests {
     use get_hired_core::evidence::{Evidence, EvidenceCategory};
     use get_hired_core::types::SourceKind;
     use get_hired_llm::faux::FauxProvider;
+
+    #[tokio::test]
+    async fn explicit_answers_select_only_the_chosen_radio_and_consent() {
+        let profile = UserProfile::new("Ada", "ada@example.com");
+        let field = |selector: &str, label: &str, kind: &str, name: &str, options: &[&str]| {
+            FormFieldSnapshot {
+                selector: selector.into(),
+                label: label.into(),
+                name: Some(name.into()),
+                field_type: kind.into(),
+                required: true,
+                options: options.iter().map(|s| (*s).into()).collect(),
+                current_value: None,
+            }
+        };
+        let fields = vec![
+            field(
+                "#yes",
+                "Work authorization Yes",
+                "radio",
+                "auth",
+                &["yes", "Yes"],
+            ),
+            field(
+                "#no",
+                "Work authorization No",
+                "radio",
+                "auth",
+                &["no", "No"],
+            ),
+            field("#consent", "Email consent", "checkbox", "consent", &[]),
+            field(
+                "#sponsorship",
+                "Visa sponsorship",
+                "select",
+                "visa",
+                &["Yes", "No"],
+            ),
+        ];
+        let answers = [
+            ("work authorization", "Yes"),
+            ("email consent", "yes"),
+            ("visa sponsorship", "no"),
+        ]
+        .into_iter()
+        .map(|(pattern, answer)| AnswerBankRow {
+            id: pattern.into(),
+            question_pattern: pattern.into(),
+            answer: answer.into(),
+            is_sensitive: true,
+            created_at: String::new(),
+        })
+        .collect::<Vec<_>>();
+        let opp = Opportunity::new("Engineer", "Acme", SourceKind::Greenhouse);
+        let llm = FauxProvider::new();
+        let result = resolve_form_fields(&fields, &profile, &answers, None, &opp, &llm)
+            .await
+            .unwrap();
+        assert!(result.missing_questions.is_empty());
+        assert_eq!(result.actions.len(), 3);
+        assert_eq!(result.actions[0].selector, "#yes");
+        assert_eq!(result.actions[0].kind, FillKind::Radio);
+        assert_eq!(result.actions[0].value, "true");
+        assert_eq!(result.actions[1].value, "true");
+        assert_eq!(result.actions[2].value, "No");
+        assert!(llm.get_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn malformed_model_answer_is_a_missing_question() {
+        let field = FormFieldSnapshot {
+            selector: "#why".into(),
+            label: "Why join?".into(),
+            name: Some("why".into()),
+            field_type: "textarea".into(),
+            required: true,
+            options: vec![],
+            current_value: None,
+        };
+        let result = resolve_form_fields(
+            &[field],
+            &UserProfile::new("Ada", "ada@example.com"),
+            &[],
+            None,
+            &Opportunity::new("Engineer", "Acme", SourceKind::Greenhouse),
+            &FauxProvider::new(),
+        )
+        .await
+        .unwrap();
+        assert!(result.actions.is_empty());
+        assert_eq!(result.missing_questions.len(), 1);
+    }
 
     #[tokio::test]
     async fn test_sensitive_question_flags_and_answer_bank_reuses() {

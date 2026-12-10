@@ -1,7 +1,7 @@
 //! Browser automation drivers for ATS job applications.
 //!
-//! Uses a single-instance Node.js Playwright sidecar (`PlaywrightSidecar`) so at most
-//! one headless Chromium runs on low-RAM laptops, plus `MockBrowserDriver` for tests
+//! Uses a Node.js Playwright sidecar with isolated, durable application sessions,
+//! one active Chromium context at a time, plus `MockBrowserDriver` for tests
 //! and offline `--faux` runs.
 
 use std::path::PathBuf;
@@ -70,6 +70,9 @@ pub struct FillOutcome {
     pub screenshot_path: Option<String>,
     #[serde(default)]
     pub errors: Vec<String>,
+    /// Binds a human approval to this application and its reviewed form values.
+    #[serde(default)]
+    pub review_token: Option<String>,
 }
 
 /// Result of clicking Submit on an approved application.
@@ -105,6 +108,20 @@ pub trait BrowserDriver: Send + Sync {
         app_id: &str,
     ) -> anyhow::Result<SubmitOutcome>;
 
+    /// Submit only the exact form reviewed by the user. Drivers without durable sessions
+    /// retain the legacy interface; the production sidecar requires this token.
+    async fn submit_reviewed_form(
+        &self,
+        submit_selector: &str,
+        screenshot_dir: &str,
+        app_id: &str,
+        review_token: Option<&str>,
+    ) -> anyhow::Result<SubmitOutcome> {
+        let _ = review_token;
+        self.submit_form(submit_selector, screenshot_dir, app_id)
+            .await
+    }
+
     async fn close(&self) -> anyhow::Result<()>;
 }
 
@@ -126,7 +143,11 @@ struct SidecarProcess {
 }
 
 impl PlaywrightSidecar {
-    pub fn new(script_path: impl Into<PathBuf>, headless: bool, chrome_path: Option<String>) -> Self {
+    pub fn new(
+        script_path: impl Into<PathBuf>,
+        headless: bool,
+        chrome_path: Option<String>,
+    ) -> Self {
         Self {
             script_path: script_path.into(),
             headless,
@@ -151,15 +172,22 @@ impl PlaywrightSidecar {
             cmd.arg(&self.script_path)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::inherit());
+                .stderr(Stdio::inherit())
+                .kill_on_drop(true);
             if let Some(ref chrome) = self.chrome_path {
                 cmd.env("GET_HIRED_CHROME_PATH", chrome);
             }
-            let mut child = cmd.spawn().map_err(|e| {
-                anyhow::anyhow!("Failed to launch Node Playwright sidecar: {}", e)
-            })?;
-            let stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("No sidecar stdin"))?;
-            let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("No sidecar stdout"))?;
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| anyhow::anyhow!("Failed to launch Node Playwright sidecar: {}", e))?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("No sidecar stdin"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("No sidecar stdout"))?;
             *sess_guard = Some(SidecarProcess {
                 child,
                 stdin,
@@ -167,17 +195,29 @@ impl PlaywrightSidecar {
             });
         }
 
-        let proc = sess_guard.as_mut().unwrap();
-        let line = format!("{}\n", payload);
-        proc.stdin.write_all(line.as_bytes()).await?;
-        proc.stdin.flush().await?;
-
-        let mut resp_line = String::new();
-        let n = proc.stdout.read_line(&mut resp_line).await?;
-        if n == 0 {
-            *sess_guard = None;
-            anyhow::bail!("Playwright sidecar exited unexpectedly");
-        }
+        let response = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            let proc = sess_guard.as_mut().unwrap();
+            let line = format!("{}\n", payload);
+            proc.stdin.write_all(line.as_bytes()).await?;
+            proc.stdin.flush().await?;
+            let mut response = String::new();
+            let n = proc.stdout.read_line(&mut response).await?;
+            anyhow::ensure!(n != 0, "Playwright sidecar exited unexpectedly");
+            Ok::<_, anyhow::Error>(response)
+        })
+        .await;
+        let resp_line = match response {
+            Ok(Ok(line)) => line,
+            error => {
+                if let Some(mut process) = sess_guard.take() {
+                    let _ = process.child.kill().await;
+                }
+                match error {
+                    Ok(Err(error)) => return Err(error),
+                    _ => anyhow::bail!("Playwright command timed out; session was stopped. Check the application receipt before retrying a submission"),
+                }
+            }
+        };
         let val: serde_json::Value = serde_json::from_str(resp_line.trim())?;
         if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
             let err = val
@@ -229,16 +269,32 @@ impl BrowserDriver for PlaywrightSidecar {
 
     async fn submit_form(
         &self,
+        _submit_selector: &str,
+        _screenshot_dir: &str,
+        _app_id: &str,
+    ) -> anyhow::Result<SubmitOutcome> {
+        anyhow::bail!("Production submission requires an approval bound to a review token")
+    }
+
+    async fn submit_reviewed_form(
+        &self,
         submit_selector: &str,
         screenshot_dir: &str,
         app_id: &str,
+        review_token: Option<&str>,
     ) -> anyhow::Result<SubmitOutcome> {
+        anyhow::ensure!(
+            review_token.is_some(),
+            "Application has no reviewed form; prepare it again before approval"
+        );
         let resp = self
             .call(serde_json::json!({
                 "op": "submit",
                 "submit_selector": submit_selector,
                 "screenshot_dir": screenshot_dir,
                 "app_id": app_id,
+                "review_token": review_token,
+                "headless": self.headless,
             }))
             .await?;
         Ok(serde_json::from_value(resp)?)
@@ -443,7 +499,8 @@ impl BrowserDriver for MockBrowserDriver {
             q.remove(0)
         };
         if snap.captcha_detected && snap.screenshot_path.is_none() {
-            snap.screenshot_path = write_placeholder_png(screenshot_dir, &format!("{}_captcha", app_id)).ok();
+            snap.screenshot_path =
+                write_placeholder_png(screenshot_dir, &format!("{}_captcha", app_id)).ok();
         }
         Ok(snap)
     }
@@ -455,7 +512,10 @@ impl BrowserDriver for MockBrowserDriver {
         app_id: &str,
     ) -> anyhow::Result<FillOutcome> {
         debug!(count = actions.len(), "MockBrowserDriver fill_form");
-        self.recorded_fills.lock().unwrap().extend_from_slice(actions);
+        self.recorded_fills
+            .lock()
+            .unwrap()
+            .extend_from_slice(actions);
         let captcha = *self.captcha_on_fill.lock().unwrap();
         let shot = write_placeholder_png(screenshot_dir, app_id).ok();
         Ok(FillOutcome {
@@ -463,6 +523,7 @@ impl BrowserDriver for MockBrowserDriver {
             captcha_detected: captcha,
             screenshot_path: shot,
             errors: vec![],
+            review_token: Some(format!("mock:{app_id}")),
         })
     }
 

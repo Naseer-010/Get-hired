@@ -18,6 +18,9 @@ pub struct SubmitRequest {
     pub url: String,
     pub submit_selector: String,
     pub screenshot_dir: String,
+    /// Token returned when this exact application was prepared for review.
+    #[serde(default)]
+    pub review_token: Option<String>,
 }
 
 /// Submit an ATS job application using the browser driver.
@@ -48,10 +51,11 @@ pub async fn submit_application(
     }
 
     driver
-        .submit_form(
+        .submit_reviewed_form(
             &req.submit_selector,
             &req.screenshot_dir,
             &req.application_id.to_string(),
+            req.review_token.as_deref(),
         )
         .await
 }
@@ -73,6 +77,7 @@ mod tests {
             url: "https://boards.greenhouse.io/stripe/jobs/1".to_string(),
             submit_selector: "#submit_app".to_string(),
             screenshot_dir: std::env::temp_dir().to_string_lossy().to_string(),
+            review_token: None,
         };
 
         // Dry-run approval does not invoke browser submit_form
@@ -103,6 +108,9 @@ mod tests {
             .unwrap();
         let res_live = submit_application(&driver, live_token).await.unwrap();
         assert!(res_live.submitted);
-        assert_eq!(driver.submitted_selectors(), vec!["#submit_app".to_string()]);
+        assert_eq!(
+            driver.submitted_selectors(),
+            vec!["#submit_app".to_string()]
+        );
     }
 }
