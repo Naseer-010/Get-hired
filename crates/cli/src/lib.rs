@@ -2,9 +2,11 @@
 
 pub mod chat;
 pub mod config;
-pub mod profile;
+pub mod doctor;
 pub mod monitoring;
+pub mod profile;
 pub mod runtime;
+pub mod service;
 pub mod tui;
 
 use clap::{Parser, Subcommand};
@@ -23,8 +25,8 @@ pub struct Cli {
     pub config: Option<String>,
 
     /// Log level (trace, debug, info, warn, error)
-    #[arg(short, long, global = true, default_value = "info")]
-    pub log_level: String,
+    #[arg(short, long, global = true)]
+    pub log_level: Option<String>,
 
     /// Force dry-run mode (no real sending/applying)
     #[arg(long, global = true)]
@@ -38,6 +40,18 @@ pub struct Cli {
 pub enum Commands {
     /// Poll configured GitHub and resume monitors once (no outbound actions).
     Monitor,
+    /// Validate local setup; optionally probe real models using mock outbound actions.
+    Doctor {
+        #[arg(long)]
+        probe_models: bool,
+    },
+    /// Inspect uncertain outbound deliveries and reconcile them after checking Gmail.
+    Actions {
+        #[command(subcommand)]
+        action: ActionsAction,
+    },
+    /// Show stored career suggestions triggered by monitoring and learning.
+    Suggestions,
     /// Inspect/reset learned signals, or explicitly prefer/avoid an opportunity.
     Feedback {
         opportunity_id: Option<String>,
@@ -187,6 +201,25 @@ pub enum Commands {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ActionsAction {
+    List,
+    /// Clear an uncertain intent only after checking that Gmail did not send it.
+    Retry {
+        id: String,
+        #[arg(long, required = true)]
+        confirmed_not_sent: bool,
+    },
+    /// Attach the IDs of a Gmail message that was actually delivered.
+    Reconcile {
+        id: String,
+        #[arg(long)]
+        message_id: String,
+        #[arg(long)]
+        thread_id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum McpAction {
     /// List configured external MCP tool servers
     List,
@@ -232,6 +265,8 @@ pub enum ProfileAction {
     },
     /// Show the current profile
     Show,
+    /// Show dated profile snapshots
+    History,
     /// Generate a sample profile template
     Template {
         /// Output path (default: stdout)
@@ -311,6 +346,16 @@ pub enum DraftsAction {
         /// Updated message body
         body: String,
     },
+    /// Replace a pending draft using the current profile, with fresh evidence and a new approval.
+    Regenerate { id: String },
+    /// Export a social DM and recipient for manual platform delivery.
+    Handoff { id: String },
+    /// Record a manual DM delivery with a receipt URL or operator note.
+    Complete {
+        id: String,
+        #[arg(long)]
+        receipt: String,
+    },
     /// Skip a pending draft
     Skip {
         /// Draft ID (full UUID or unique prefix)
@@ -338,6 +383,12 @@ pub enum ApplyAction {
         #[arg(long)]
         faux: bool,
     },
+    /// Refill an application after new answers or form changes (requires a new review).
+    Prepare {
+        id: String,
+        #[arg(long)]
+        faux: bool,
+    },
     /// Skip a pending application
     Skip {
         /// Application ID (full UUID or unique prefix)
@@ -347,6 +398,8 @@ pub enum ApplyAction {
     Complete {
         /// Application ID (full UUID or unique prefix)
         id: String,
+        #[arg(long)]
+        receipt: String,
     },
 }
 

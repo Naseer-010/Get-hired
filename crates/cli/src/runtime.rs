@@ -22,8 +22,8 @@ use get_hired_plugin_api::{
     McpClientManager, PluginKind, PluginManifest, PluginRegistry, PLUGIN_API_VERSION,
 };
 use get_hired_sources::{
-    AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RssSource, WorkableSource,
-    YcSource, DEFAULT_YC_HIRING_URL,
+    AshbySource, FauxSource, GreenhouseSource, HnSource, LeverSource, RemotiveSource, RssSource,
+    WorkableSource, YcSource, DEFAULT_YC_HIRING_URL,
 };
 use get_hired_store::repos::ProfileRepo;
 use get_hired_store::Database;
@@ -44,6 +44,9 @@ pub fn build_sources(config: &AppConfig, faux: bool) -> Result<Vec<Arc<dyn Sourc
             DEFAULT_YC_HIRING_URL,
             sc.yc_batches.clone(),
         )?));
+    }
+    if sc.remotive_enabled {
+        sources.push(Arc::new(RemotiveSource::new()?));
     }
     if sc.hn_enabled {
         sources.push(Arc::new(HnSource::new()?));
@@ -134,10 +137,7 @@ fn build_static_registry(config: &AppConfig, sources: &[Arc<dyn Source>]) -> Plu
 }
 
 /// Build a static [`PluginRegistry`] of configured manifests without spawning external MCP servers.
-pub fn list_plugin_manifests(
-    config: &AppConfig,
-    sources: &[Arc<dyn Source>],
-) -> PluginRegistry {
+pub fn list_plugin_manifests(config: &AppConfig, sources: &[Arc<dyn Source>]) -> PluginRegistry {
     let mut reg = build_static_registry(config, sources);
     if config.mcp.enabled {
         for server in config.mcp.servers.iter().filter(|s| s.enabled) {
@@ -186,6 +186,11 @@ pub async fn build_pipeline(
     faux: bool,
     override_channel: Option<Arc<dyn Channel>>,
 ) -> Result<(Arc<Pipeline>, Option<Arc<TelegramChannel>>)> {
+    let mut effective_config = config.clone();
+    if faux {
+        effective_config.apply_cli_overrides(true);
+    }
+    let config = &effective_config;
     if !config.auto_approve_sources.is_empty() {
         tracing::warn!("auto_approve_sources is ignored: outbound actions require user approval");
     }
@@ -199,7 +204,11 @@ pub async fn build_pipeline(
     let (scorer_llm, researcher, drafting_llm) = if faux {
         let f = Arc::new(seeded_faux_for_pipeline());
         let res = DossierResearcher::offline(f.clone())?;
-        (f.clone() as Arc<dyn LlmProvider>, res, f as Arc<dyn LlmProvider>)
+        (
+            f.clone() as Arc<dyn LlmProvider>,
+            res,
+            f as Arc<dyn LlmProvider>,
+        )
     } else {
         let scoring_llm = build_provider(&config.scoring_llm)?;
         let research_llm = build_provider(&config.scoring_llm)?;
@@ -209,7 +218,21 @@ pub async fn build_pipeline(
     };
 
     let scorer = OpportunityScorer::new(scorer_llm);
-    let drafter = MessageDrafter::new(drafting_llm.clone());
+    let style = if config.monitoring.learning_enabled {
+        if let Some(p) = &profile {
+            get_hired_store::repos::LearningRepo::draft_style(db.pool(), &p.id.to_string()).await?
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let drafter =
+        MessageDrafter::new(drafting_llm.clone()).with_style_examples(if style.is_empty() {
+            vec![]
+        } else {
+            vec![style]
+        });
     let followup_gen = FollowupGenerator::new(drafting_llm.clone());
     let email_sender = build_email_sender(config, faux)?;
 
@@ -218,13 +241,10 @@ pub async fn build_pipeline(
     } else {
         build_telegram_channel(config)
     };
-    let channel: Option<Arc<dyn Channel>> = override_channel
-        .or_else(|| tg.as_ref().map(|t| t.clone() as Arc<dyn Channel>));
+    let channel: Option<Arc<dyn Channel>> =
+        override_channel.or_else(|| tg.as_ref().map(|t| t.clone() as Arc<dyn Channel>));
 
-    let mut safety = profile
-        .as_ref()
-        .map(|p| p.safety_limits.clone())
-        .unwrap_or_else(|| config.safety.clone());
+    let mut safety = config.safety.clone();
     safety.dry_run = config.dry_run;
 
     let sender_email = config
@@ -247,7 +267,7 @@ pub async fn build_pipeline(
         followup_gen,
         email_sender,
         sender_email,
-        safety,
+        safety.clone(),
         config.auto_approve_sources.clone(),
     );
 
@@ -256,7 +276,22 @@ pub async fn build_pipeline(
         pipeline = pipeline.with_apply(driver, drafting_llm, &config.apply.screenshots_dir);
     }
 
-    Ok((Arc::new(pipeline.with_learning(config.monitoring.learning_enabled)), tg))
+    if get_hired_store::repos::LearningRepo::state(db.pool(), "service:paused")
+        .await?
+        .as_deref()
+        == Some("true")
+    {
+        pipeline.set_paused(true).await;
+    }
+    Ok((
+        Arc::new(
+            pipeline
+                .with_source_filters(config.sources.keywords.clone())
+                .with_policy(safety, config.scoring.clone())
+                .with_learning(config.monitoring.learning_enabled),
+        ),
+        tg,
+    ))
 }
 
 fn seeded_faux_for_pipeline() -> FauxProvider {

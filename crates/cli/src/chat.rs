@@ -35,7 +35,7 @@ Available Commands:
   /help                  Show this help message
   /profile               View current profile summary
   /profile setup         Interactive profile creation wizard
-  /resume <path>         Upload and parse a resume file (JSON/TOML/MD/TXT)
+  /resume <path>         Parse a resume (JSON/TOML/MD/TXT/PDF/DOCX)
   /github <username>     Link your GitHub profile
   /projects list         List saved projects
   /projects add          Add a project interactively
@@ -69,14 +69,10 @@ impl ChatSession {
 
         let provider: Arc<dyn LlmProvider> = if faux {
             Arc::new(FauxProvider::default())
-        } else if config.drafting_llm.api_key.is_some() {
-            build_provider(&config.drafting_llm)?
-        } else if config.scoring_llm.api_key.is_some() {
-            build_provider(&config.scoring_llm)?
         } else {
-            eprintln!("⚠  No LLM API key configured. Using FauxProvider (offline mode).");
-            eprintln!("   Run /llm or `get-hired llm set-key` to configure a provider.\n");
-            Arc::new(FauxProvider::default())
+            // Provider adapters resolve environment credentials and keyless local endpoints.
+            // Silently substituting fake text would make a configured live chat misleading.
+            build_provider(&config.drafting_llm)?
         };
 
         let profile = ProfileRepo::load(db.pool()).await.ok().flatten();
@@ -217,9 +213,7 @@ impl ChatSession {
                     let all_ev = EvidenceRepo::all(self.db.pool()).await.unwrap_or_default();
                     println!("   Evidence bank: {} entries", all_ev.len());
                 } else {
-                    println!(
-                        "No profile set up yet. Run /profile setup to create one."
-                    );
+                    println!("No profile set up yet. Run /profile setup to create one.");
                 }
             }
         }
@@ -232,9 +226,8 @@ impl ChatSession {
         let name = prompt_line("Full name: ")?;
         let email = prompt_line("Email: ")?;
         let location = prompt_line_opt("Location (or press Enter to skip): ")?;
-        let headline = prompt_line_opt(
-            "Headline (e.g. 'Backend Engineer | Rust & Go') (or Enter to skip): ",
-        )?;
+        let headline =
+            prompt_line_opt("Headline (e.g. 'Backend Engineer | Rust & Go') (or Enter to skip): ")?;
         let github = prompt_line_opt("GitHub username (or Enter to skip): ")?;
         let linkedin = prompt_line_opt("LinkedIn URL (or Enter to skip): ")?;
 
@@ -576,10 +569,11 @@ impl ChatSession {
         let opp_count = OpportunityRepo::count_total(self.db.pool())
             .await
             .unwrap_or(0);
-        let pending_drafts = DraftRepo::by_status(self.db.pool(), DraftStatus::PendingApproval, 1000)
-            .await
-            .map(|v| v.len())
-            .unwrap_or(0);
+        let pending_drafts =
+            DraftRepo::by_status(self.db.pool(), DraftStatus::PendingApproval, 1000)
+                .await
+                .map(|v| v.len())
+                .unwrap_or(0);
         let pending_apps =
             ApplicationRepo::by_status(self.db.pool(), ApplicationStatus::PendingApproval, 1000)
                 .await
@@ -673,11 +667,7 @@ impl ChatSession {
         if apps.is_empty() {
             println!("No applications with status '{}'.", status_filter);
         } else {
-            println!(
-                "\n📋 Applications ({} — {}):\n",
-                status_filter,
-                apps.len()
-            );
+            println!("\n📋 Applications ({} — {}):\n", status_filter, apps.len());
             for a in &apps {
                 println!(
                     "  {} | {:16} | {}",
@@ -744,8 +734,7 @@ impl ChatSession {
         match self.provider.complete(request).await {
             Ok(response) => {
                 println!("{}\n", response.content);
-                self.history
-                    .push(ChatMessage::assistant(&response.content));
+                self.history.push(ChatMessage::assistant(&response.content));
 
                 // Keep history manageable (last 40 messages + system prompt)
                 if self.history.len() > 42 {

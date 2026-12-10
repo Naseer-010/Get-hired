@@ -93,10 +93,14 @@ pub struct ApplyConfig {
 
 impl Default for ApplyConfig {
     fn default() -> Self {
-        let detected_chrome = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
-            .iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .map(|p| (*p).to_string());
+        let detected_chrome = [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ]
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .map(|p| (*p).to_string());
         Self {
             enabled: true,
             headless: true,
@@ -126,6 +130,7 @@ pub struct SourcesConfig {
     pub yc_enabled: bool,
     pub yc_batches: Vec<String>,
     pub hn_enabled: bool,
+    pub remotive_enabled: bool,
     pub greenhouse_boards: Vec<String>,
     pub lever_companies: Vec<String>,
     pub ashby_boards: Vec<String>,
@@ -140,6 +145,7 @@ impl Default for SourcesConfig {
             yc_enabled: true,
             yc_batches: vec![],
             hn_enabled: true,
+            remotive_enabled: false,
             greenhouse_boards: vec![],
             lever_companies: vec![],
             ashby_boards: vec![],
@@ -165,6 +171,7 @@ impl Default for AppConfig {
                 max_tokens: 1024,
                 temperature: 0.3,
                 role: LlmRole::Scoring,
+                ..LlmConfig::default()
             },
             drafting_llm: LlmConfig {
                 provider: "openai".to_string(),
@@ -174,6 +181,7 @@ impl Default for AppConfig {
                 max_tokens: 2048,
                 temperature: 0.7,
                 role: LlmRole::Drafting,
+                ..LlmConfig::default()
             },
             embedding_llm: LlmConfig {
                 provider: "openai".to_string(),
@@ -183,6 +191,7 @@ impl Default for AppConfig {
                 max_tokens: 0,
                 temperature: 0.0,
                 role: LlmRole::Embedding,
+                ..LlmConfig::default()
             },
             telegram: TelegramConfig::default(),
             gmail: GmailOAuthConfig {
@@ -226,13 +235,43 @@ impl AppConfig {
 
         // Environment variables override file values:
         // GET_HIRED__SCORING_LLM__API_KEY -> scoring_llm.api_key
-        figment = figment.merge(Env::prefixed("GET_HIRED_").split("__"));
+        figment = figment.merge(Env::prefixed("GET_HIRED__").split("__"));
 
         let config: AppConfig = figment
             .extract()
             .map_err(|e| anyhow::anyhow!("Configuration error: {}", e))?;
 
+        config.validate()?;
         Ok(config)
+    }
+
+    /// Reject invalid policy before a long-running service starts.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.safety.min_score_threshold),
+            "safety.min_score_threshold must be between 0 and 1"
+        );
+        for weight in [
+            self.scoring.skills_weight,
+            self.scoring.stage_weight,
+            self.scoring.role_weight,
+            self.scoring.location_weight,
+            self.scoring.interest_weight,
+        ] {
+            anyhow::ensure!(
+                weight.is_finite() && weight >= 0.0,
+                "scoring weights must be finite and nonnegative"
+            );
+        }
+        anyhow::ensure!(
+            self.monitoring.interval_seconds >= 1,
+            "monitoring.interval_seconds must be positive"
+        );
+        anyhow::ensure!(
+            self.schedule.max_per_source > 0 && self.schedule.digest_limit > 0,
+            "schedule limits must be positive"
+        );
+        Ok(())
     }
 
     /// Save this configuration to disk as TOML, creating parent directories if needed.
@@ -244,7 +283,33 @@ impl AppConfig {
             }
         }
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
+        use std::io::Write;
+        let temporary = path.with_extension(format!("toml.{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let result = (|| -> std::io::Result<()> {
+            let mut file = options.open(&temporary)?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, &path)?;
+            #[cfg(unix)]
+            std::fs::File::open(
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new(".")),
+            )?
+            .sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result?;
         Ok(path)
     }
 
@@ -259,8 +324,7 @@ impl AppConfig {
     /// Generate a default TOML config string.
     pub fn generate_default_config() -> String {
         let config = AppConfig::default();
-        toml::to_string_pretty(&config)
-            .unwrap_or_else(|_| "# Error generating config".to_string())
+        toml::to_string_pretty(&config).unwrap_or_else(|_| "# Error generating config".to_string())
     }
 
     /// Get the default config file path (`~/.config/get-hired/config.toml`).
@@ -339,7 +403,10 @@ mod tests {
         cfg.mcp.servers.push(McpServerSpec {
             name: "fetch".to_string(),
             command: "npx".to_string(),
-            args: vec!["-y".to_string(), "@modelcontextprotocol/server-fetch".to_string()],
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-fetch".to_string(),
+            ],
             ..Default::default()
         });
         cfg.save(Some(cfg_str)).unwrap();
@@ -351,13 +418,19 @@ mod tests {
             Some("sk-or-v1-secret1234")
         );
         assert!(loaded.telegram.enabled);
-        assert_eq!(loaded.gmail.sender_email.as_deref(), Some("ada@example.com"));
+        assert_eq!(
+            loaded.gmail.sender_email.as_deref(),
+            Some("ada@example.com")
+        );
         assert_eq!(loaded.sources.greenhouse_boards, vec!["stripe".to_string()]);
         assert!(!loaded.apply.headless);
         assert_eq!(loaded.apply.sidecar_script, "sidecar/playwright/index.mjs");
         assert_eq!(loaded.mcp.servers.len(), 1);
         assert_eq!(loaded.mcp.servers[0].name, "fetch");
-        assert_eq!(mask_secret(loaded.scoring_llm.api_key.as_deref()), "sk-o...1234");
+        assert_eq!(
+            mask_secret(loaded.scoring_llm.api_key.as_deref()),
+            "sk-o...1234"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -46,8 +46,11 @@ use get_hired_store::Database;
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    let mut config =
+        AppConfig::load(cli.config.as_deref()).context("Failed to load configuration")?;
+    config.apply_cli_overrides(cli.dry_run);
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(&cli.log_level));
+        .unwrap_or_else(|_| EnvFilter::new(cli.log_level.as_deref().unwrap_or(&config.log_level)));
 
     // When running MCP stdio server (`get-hired mcp serve`), stdout is reserved
     // exclusively for JSON-RPC frames — write logs to stderr!
@@ -73,34 +76,132 @@ async fn main() -> Result<()> {
             .init();
     }
 
-    let mut config = AppConfig::load(cli.config.as_deref())
-        .context("Failed to load configuration")?;
-    config.apply_cli_overrides(cli.dry_run);
-
     info!("get-hired v{}", env!("CARGO_PKG_VERSION"));
 
     let cfg_path = cli.config.as_deref();
 
     match cli.command {
+        Commands::Doctor { probe_models } => {
+            get_hired_cli::doctor::check(&config, probe_models).await
+        }
+        Commands::Suggestions => {
+            let db = Database::new(&config.database_path).await?;
+            let profile = ProfileRepo::load(db.pool())
+                .await?
+                .context("Ingest a profile first")?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &get_hired_store::repos::LearningRepo::suggestions(
+                        db.pool(),
+                        &profile.id.to_string()
+                    )
+                    .await?
+                )?
+            );
+            Ok(())
+        }
+        Commands::Actions { action } => {
+            use get_hired_cli::ActionsAction;
+            use get_hired_store::repos::ActionRepo;
+            let db = Database::new(&config.database_path).await?;
+            match action {
+                ActionsAction::List => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&ActionRepo::pending(db.pool()).await?)?
+                ),
+                ActionsAction::Retry {
+                    id,
+                    confirmed_not_sent,
+                } => {
+                    anyhow::ensure!(
+                        confirmed_not_sent,
+                        "Confirm no message was sent before clearing an intent"
+                    );
+                    ActionRepo::retry(db.pool(), &id).await?;
+                    println!("Cleared uncertain intent {id}; re-review and approve the draft when ready.");
+                }
+                ActionsAction::Reconcile {
+                    id,
+                    message_id,
+                    thread_id,
+                } => {
+                    anyhow::ensure!(
+                        ActionRepo::get(db.pool(), &id).await?.is_some(),
+                        "Unknown action ID"
+                    );
+                    anyhow::ensure!(
+                        !message_id.trim().is_empty() && !thread_id.trim().is_empty(),
+                        "Gmail receipt IDs are required"
+                    );
+                    let receipt = get_hired_outreach::SendReceipt {
+                        gmail_message_id: message_id,
+                        gmail_thread_id: thread_id,
+                        dry_run: false,
+                    };
+                    ActionRepo::receipt(db.pool(), &id, &serde_json::to_string(&receipt)?).await?;
+                    println!("Receipt saved. Run drafts approve {id} to finish local tracking without another send.");
+                }
+            }
+            Ok(())
+        }
         Commands::Monitor => {
             let db = Database::new(&config.database_path).await?;
-            for notice in get_hired_cli::monitoring::poll(&config, &db).await? { println!("{notice}"); }
+            for notice in get_hired_cli::monitoring::poll(&config, &db).await? {
+                println!("{notice}");
+            }
             Ok(())
-        },
-        Commands::Feedback { opportunity_id, choice, reset } => {
+        }
+        Commands::Feedback {
+            opportunity_id,
+            choice,
+            reset,
+        } => {
             let db = Database::new(&config.database_path).await?;
-            let profile = ProfileRepo::load(db.pool()).await?.context("Ingest a profile first")?;
+            let profile = ProfileRepo::load(db.pool())
+                .await?
+                .context("Ingest a profile first")?;
             let id = profile.id.to_string();
-            if reset { get_hired_store::repos::LearningRepo::reset(db.pool(), &id).await?; }
-            else if let Some(opp) = opportunity_id {
-                let choice = choice.context("Specify prefer or avoid")?;
-                anyhow::ensure!(matches!(choice.as_str(), "prefer" | "avoid"), "Choice must be prefer or avoid");
+            if reset {
+                get_hired_store::repos::LearningRepo::reset(db.pool(), &id).await?;
+            } else if let Some(opp) = opportunity_id {
+                let choice = choice.context(
+                    "Specify prefer, avoid, replied, interviewed, offer, rejected, or withdrawn",
+                )?;
+                anyhow::ensure!(
+                    matches!(
+                        choice.as_str(),
+                        "prefer"
+                            | "avoid"
+                            | "replied"
+                            | "interviewed"
+                            | "offer"
+                            | "rejected"
+                            | "withdrawn"
+                    ),
+                    "Unknown feedback choice"
+                );
                 OpportunityRepo::get_by_id(db.pool(), &opp).await?;
-                get_hired_store::repos::LearningRepo::record(db.pool(), &id, &format!("explicit:{opp}"), &opp, &choice, None).await?;
-            } else { anyhow::ensure!(choice.is_none(), "Specify an opportunity ID"); }
-            println!("{}", serde_json::to_string_pretty(&get_hired_store::repos::LearningRepo::list(db.pool(), &id).await?)?);
+                get_hired_store::repos::LearningRepo::record(
+                    db.pool(),
+                    &id,
+                    &format!("explicit:{opp}"),
+                    &opp,
+                    &choice,
+                    None,
+                )
+                .await?;
+            } else {
+                anyhow::ensure!(choice.is_none(), "Specify an opportunity ID");
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &get_hired_store::repos::LearningRepo::list(db.pool(), &id).await?
+                )?
+            );
             Ok(())
-        },
+        }
         Commands::Init { path } => cmd_init(&path, cfg_path, &config).await,
         Commands::Profile { action } => cmd_profile(action, &config).await,
         Commands::Sources { action } => cmd_sources(action, cfg_path, &mut config).await,
@@ -236,6 +337,20 @@ async fn cmd_profile(action: ProfileAction, config: &AppConfig) -> Result<()> {
             db.close().await;
             Ok(())
         }
+        ProfileAction::History => {
+            let db = Database::new(&config.database_path).await?;
+            let p = ProfileRepo::load(db.pool())
+                .await?
+                .context("Ingest a profile first")?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &get_hired_store::repos::LearningRepo::history(db.pool(), &p.id.to_string())
+                        .await?
+                )?
+            );
+            Ok(())
+        }
         ProfileAction::Show => {
             let db = Database::new(&config.database_path).await?;
             match ProfileRepo::load(db.pool()).await? {
@@ -331,8 +446,12 @@ async fn cmd_sources(
         SourcesAction::List => {
             let s = &config.sources;
             println!("\nConfigured Discovery Sources:\n");
-            println!("  YC Directory:      {} (batches: {:?})", s.yc_enabled, s.yc_batches);
+            println!(
+                "  YC Directory:      {} (batches: {:?})",
+                s.yc_enabled, s.yc_batches
+            );
             println!("  HN Who is Hiring:  {}", s.hn_enabled);
+            println!("  Remotive:          {}", s.remotive_enabled);
             println!("  Greenhouse boards: {:?}", s.greenhouse_boards);
             println!("  Lever companies:   {:?}", s.lever_companies);
             println!("  Ashby boards:      {:?}", s.ashby_boards);
@@ -361,6 +480,7 @@ async fn cmd_sources(
             match source.to_lowercase().as_str() {
                 "yc" | "yc_directory" => config.sources.yc_enabled = enabled,
                 "hn" | "hacker_news" => config.sources.hn_enabled = enabled,
+                "remotive" => config.sources.remotive_enabled = enabled,
                 other => anyhow::bail!("Unknown built-in source '{}'. Use 'yc' or 'hn'.", other),
             }
             let saved = config.save(cli_cfg)?;
@@ -387,6 +507,7 @@ async fn cmd_sources(
                     config.sources.workable_accounts.clone(),
                 )?),
                 "rss" => Arc::new(RssSource::new(config.sources.rss_feeds.clone())?),
+                "remotive" => Arc::new(get_hired_sources::RemotiveSource::new()?),
                 "faux" => Arc::new(FauxSource::new()),
                 other => anyhow::bail!(
                     "Unknown source '{}'. Use yc, hn, greenhouse, lever, ashby, workable, rss, or faux.",
@@ -435,12 +556,17 @@ fn source_vec_mut<'a>(
 
 /// Start the long-running agent server (scheduler + Telegram bot + pipeline).
 async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<()> {
+    let _service_lock = get_hired_cli::service::ServiceLock::acquire(&config.database_path)?;
     if !foreground {
-        println!("Note: Background daemonization not yet supported. Running in foreground.");
+        println!("Running in foreground. Use deploy/install-service.sh for supervised background operation.");
         println!("Press Ctrl+C to stop.");
     }
 
     let db = Database::new(&config.database_path).await?;
+    anyhow::ensure!(
+        ProfileRepo::load(db.pool()).await?.is_some(),
+        "Ingest a profile before starting serve"
+    );
     let (pipeline, tg_opt) = runtime::build_pipeline(config, &db, faux, None).await?;
 
     println!("Starting get-hired agent server...");
@@ -467,9 +593,13 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
         }
     );
 
-    let monitor_task = if !faux && (config.monitoring.github_enabled || !config.monitoring.resume_paths.is_empty()) {
+    let monitor_task = if !faux
+        && (config.monitoring.github_enabled || !config.monitoring.resume_paths.is_empty())
+    {
         Some(get_hired_cli::monitoring::spawn(config.clone(), db.clone()))
-    } else { None };
+    } else {
+        None
+    };
     let mut sched = start_scheduler(pipeline.clone(), &config.schedule).await?;
 
     let mut tg_poll_handle = None;
@@ -485,12 +615,41 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
         }));
     }
 
+    let startup_pipeline = pipeline.clone();
+    let startup_limit = config.schedule.max_per_source;
+    let startup_task = tokio::spawn(async move {
+        let options = RunOptions {
+            run_draft: true,
+            run_apply: true,
+            run_track: true,
+            send_digest: false,
+            limit: startup_limit,
+            ..Default::default()
+        };
+        match startup_pipeline.run_once(&options).await {
+            Ok(report) => {
+                info!(errors = ?report.errors, "Startup recovery/discovery pass completed")
+            }
+            Err(error) => {
+                tracing::error!(%error, "Startup recovery pass failed; scheduler will retry")
+            }
+        }
+    });
     println!("\nAgent server running. Press Ctrl+C to stop.\n");
-    tokio::signal::ctrl_c().await?;
+    let mut monitor_task = monitor_task;
+    let background_error = tokio::select! {
+        result = get_hired_cli::service::shutdown_signal() => { result?; None },
+        result = async { if let Some(handle) = &mut monitor_task { handle.await } else { futures::future::pending().await } } => Some(format!("Profile monitor stopped unexpectedly: {result:?}")),
+        result = async { if let Some(handle) = &mut tg_poll_handle { handle.await } else { futures::future::pending().await } } => Some(format!("Telegram polling stopped unexpectedly: {result:?}")),
+        result = async { if let Some(handle) = &mut inbound_task { handle.await } else { futures::future::pending().await } } => Some(format!("Telegram command worker stopped unexpectedly: {result:?}")),
+    };
 
     println!("\nShutting down agent server...");
-    if let Some(task) = monitor_task { task.abort(); let _ = task.await; }
+    if let Some(task) = monitor_task {
+        task.abort();
+    }
     let _ = sched.shutdown().await;
+    startup_task.abort();
     if let Some(h) = tg_poll_handle {
         h.abort();
     }
@@ -499,7 +658,9 @@ async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<(
     }
     db.close().await;
     println!("Agent server stopped.");
-
+    if let Some(error) = background_error {
+        anyhow::bail!(error);
+    }
     Ok(())
 }
 
@@ -558,9 +719,8 @@ async fn cmd_run(
         None
     };
 
-    let override_ch: Option<Arc<dyn Channel>> = mock_ch
-        .as_ref()
-        .map(|m| m.clone() as Arc<dyn Channel>);
+    let override_ch: Option<Arc<dyn Channel>> =
+        mock_ch.as_ref().map(|m| m.clone() as Arc<dyn Channel>);
 
     if opts.send_digest && !faux && !config.telegram.enabled {
         warn!("--send-digest requested but Telegram is disabled; skipping delivery.");
@@ -570,17 +730,26 @@ async fn cmd_run(
     let (pipeline, _) = runtime::build_pipeline(config, &db, faux, override_ch).await?;
     let report = pipeline.run_once(&opts).await?;
 
-    println!("\nPipeline Run Complete (faux={}, dry_run={}):", faux, config.dry_run);
+    println!(
+        "\nPipeline Run Complete (faux={}, dry_run={}):",
+        faux, config.dry_run
+    );
     println!("   Discovered:              {}", report.discovered);
     println!("   Deduped (skipped):       {}", report.deduped_skipped);
     println!("   Scored:                  {}", report.scored);
     println!("   Above threshold:         {}", report.above_threshold);
-    println!("   Below threshold skipped: {}", report.below_threshold_skipped);
+    println!(
+        "   Below threshold skipped: {}",
+        report.below_threshold_skipped
+    );
     println!("   Dossiers researched:     {}", report.researched);
     println!("   Drafts generated:        {}", report.drafts_generated);
     println!("   Auto-sent:               {}", report.auto_sent);
     println!("   Applications filled:     {}", report.applications_filled);
-    println!("   Applications submitted:  {}", report.applications_submitted);
+    println!(
+        "   Applications submitted:  {}",
+        report.applications_submitted
+    );
     println!("   CAPTCHAs paused:         {}", report.captchas_paused);
     println!("   Questions asked:         {}", report.questions_asked);
     println!("   Replies detected:        {}", report.replies_detected);
@@ -673,8 +842,32 @@ async fn cmd_drafts(action: DraftsAction, config: &AppConfig) -> Result<()> {
         DraftsAction::Approve { id, faux } => {
             let full_id = resolve_draft_id(&db, &id).await?;
             let (pipeline, _) = runtime::build_pipeline(config, &db, faux, None).await?;
-            let msg = pipeline.approve_draft(&full_id, "cli:operator", "cli").await?;
+            let msg = pipeline
+                .approve_draft(&full_id, "cli:operator", "cli")
+                .await?;
             println!("{}", msg);
+        }
+        DraftsAction::Regenerate { id } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            println!(
+                "New draft awaiting review: {}",
+                pipeline.regenerate_draft(&full_id).await?
+            );
+        }
+        DraftsAction::Handoff { id } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&pipeline.draft_handoff(&full_id).await?)?
+            );
+        }
+        DraftsAction::Complete { id, receipt } => {
+            let full_id = resolve_draft_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
+            pipeline.complete_manual_draft(&full_id, &receipt).await?;
+            println!("Recorded manual delivery of {full_id}");
         }
         DraftsAction::Edit { id, body } => {
             let full_id = resolve_draft_id(&db, &id).await?;
@@ -704,7 +897,10 @@ async fn resolve_draft_id(db: &Database, id_or_prefix: &str) -> Result<String> {
     match matches.len() {
         0 => anyhow::bail!("No draft matching '{}'", id_or_prefix),
         1 => Ok(matches.into_iter().next().unwrap()),
-        _ => anyhow::bail!("Ambiguous draft prefix '{}'; provide more characters", id_or_prefix),
+        _ => anyhow::bail!(
+            "Ambiguous draft prefix '{}'; provide more characters",
+            id_or_prefix
+        ),
     }
 }
 
@@ -795,14 +991,24 @@ async fn cmd_apply(action: ApplyAction, config: &AppConfig) -> Result<()> {
             let app = ApplicationRepo::get_by_id(db.pool(), &full_id).await?;
             let opp_label = OpportunityRepo::get_by_id(db.pool(), &app.opportunity_id.to_string())
                 .await
-                .map(|o| format!("{} at {} ({})", o.title, o.company, o.url.as_deref().unwrap_or("-")))
+                .map(|o| {
+                    format!(
+                        "{} at {} ({})",
+                        o.title,
+                        o.company,
+                        o.url.as_deref().unwrap_or("-")
+                    )
+                })
                 .unwrap_or_else(|_| app.opportunity_id.to_string());
 
             println!("\nApplication {}", app.id);
             println!("  Opportunity:  {}", opp_label);
             println!("  Platform:     {}", app.platform);
             println!("  Status:       {}", app.status.as_str());
-            println!("  Screenshot:   {}", app.screenshot_path.as_deref().unwrap_or("-"));
+            println!(
+                "  Screenshot:   {}",
+                app.screenshot_path.as_deref().unwrap_or("-")
+            );
             println!(
                 "  Submitted at: {}",
                 app.submitted_at
@@ -824,16 +1030,35 @@ async fn cmd_apply(action: ApplyAction, config: &AppConfig) -> Result<()> {
                 .await?;
             println!("{}", msg);
         }
+        ApplyAction::Prepare { id, faux } => {
+            let full_id = resolve_application_id(&db, &id).await?;
+            let (pipeline, _) = runtime::build_pipeline(config, &db, faux, None).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&pipeline.prepare_application(&full_id).await?)?
+            );
+        }
         ApplyAction::Skip { id } => {
             let full_id = resolve_application_id(&db, &id).await?;
             let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
             pipeline.skip_application(&full_id).await?;
             println!("Skipped application {}", full_id);
         }
-        ApplyAction::Complete { id } => {
+        ApplyAction::Complete { id, receipt } => {
+            anyhow::ensure!(
+                !receipt.trim().is_empty(),
+                "A receipt or operator confirmation note is required"
+            );
             let full_id = resolve_application_id(&db, &id).await?;
             let (pipeline, _) = runtime::build_pipeline(config, &db, false, None).await?;
             pipeline.mark_application_completed(&full_id).await?;
+            AuditRepo::log(
+                db.pool(),
+                "manual_application_receipt",
+                Some(&full_id),
+                Some(&serde_json::json!({"receipt":receipt,"verification":"operator_reported"})),
+            )
+            .await?;
             println!("Marked application {} as manually submitted", full_id);
         }
     }
@@ -871,7 +1096,11 @@ async fn cmd_answers(action: AnswersAction, config: &AppConfig) -> Result<()> {
             } else {
                 println!("\nAnswer Bank ({} entries):\n", rows.len());
                 for row in rows {
-                    let badge = if row.is_sensitive { "SENSITIVE" } else { "standard " };
+                    let badge = if row.is_sensitive {
+                        "SENSITIVE"
+                    } else {
+                        "standard "
+                    };
                     println!(
                         "  {} | [{}] pattern: {:?} => {:?}",
                         &row.id[..10.min(row.id.len())],
@@ -903,7 +1132,11 @@ async fn cmd_answers(action: AnswersAction, config: &AppConfig) -> Result<()> {
                 for m in matches {
                     println!(
                         "  * [{}] pattern={:?} => {:?}",
-                        if m.is_sensitive { "sensitive" } else { "standard" },
+                        if m.is_sensitive {
+                            "sensitive"
+                        } else {
+                            "standard"
+                        },
                         m.question_pattern,
                         m.answer
                     );
@@ -1009,7 +1242,10 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
         .filter(|a| a.status == "pending_approval")
         .count();
     let paused_apps = recent_apps.iter().filter(|a| a.status == "filling").count();
-    let submitted_apps = recent_apps.iter().filter(|a| a.status == "submitted").count();
+    let submitted_apps = recent_apps
+        .iter()
+        .filter(|a| a.status == "submitted")
+        .count();
     let answer_bank_count = AnswerBankRepo::all(db.pool()).await?.len();
 
     println!("\nget-hired Status\n");
@@ -1125,11 +1361,7 @@ async fn cmd_tui(faux: bool, config: &AppConfig) -> Result<()> {
 }
 
 /// LLM management commands.
-async fn cmd_llm(
-    action: LlmAction,
-    cli_cfg: Option<&str>,
-    config: &mut AppConfig,
-) -> Result<()> {
+async fn cmd_llm(action: LlmAction, cli_cfg: Option<&str>, config: &mut AppConfig) -> Result<()> {
     match action {
         LlmAction::Test { faux: faux_only } => {
             println!("Testing LLM providers...\n");
@@ -1430,11 +1662,7 @@ async fn cmd_telegram(
 }
 
 /// Model Context Protocol (MCP) client configuration and stdio server commands.
-async fn cmd_mcp(
-    action: McpAction,
-    cli_cfg: Option<&str>,
-    config: &mut AppConfig,
-) -> Result<()> {
+async fn cmd_mcp(action: McpAction, cli_cfg: Option<&str>, config: &mut AppConfig) -> Result<()> {
     match action {
         McpAction::List => {
             println!("\nMCP Integrations (enabled={}):\n", config.mcp.enabled);
@@ -1552,11 +1780,7 @@ fn cmd_plugins(config: &AppConfig) -> Result<()> {
     println!("  Protocol Version: {}", PLUGIN_PROTOCOL_VERSION);
     println!(
         "  Totals:           {} sources | {} tools ({} read-only) | {} hooks | {} manifests\n",
-        stats.sources,
-        stats.tools_total,
-        stats.tools_read_only,
-        stats.hooks,
-        stats.manifests
+        stats.sources, stats.tools_total, stats.tools_read_only, stats.hooks, stats.manifests
     );
 
     println!("  Extension Traits (frozen in get-hired-plugin-api):");
@@ -1577,11 +1801,7 @@ fn cmd_plugins(config: &AppConfig) -> Result<()> {
 }
 
 /// Config management commands.
-fn cmd_config(
-    action: ConfigAction,
-    cli_cfg: Option<&str>,
-    config: &mut AppConfig,
-) -> Result<()> {
+fn cmd_config(action: ConfigAction, cli_cfg: Option<&str>, config: &mut AppConfig) -> Result<()> {
     match action {
         ConfigAction::Generate { output } => {
             let default_config = AppConfig::generate_default_config();
@@ -1715,7 +1935,9 @@ async fn cmd_export(
         }
         ("applications", "csv") => {
             let rows = ApplicationRepo::recent(db.pool(), 1000).await?;
-            let mut out = String::from("id,opportunity_id,platform,status,screenshot_path,submitted_at,created_at\n");
+            let mut out = String::from(
+                "id,opportunity_id,platform,status,screenshot_path,submitted_at,created_at\n",
+            );
             for r in rows {
                 out.push_str(&format!(
                     "{},{},{},{},{},{},{}\n",
@@ -1839,17 +2061,26 @@ mod tests {
 
     #[test]
     fn test_parse_draft_status() {
-        assert_eq!(parse_draft_status("pending"), Some(DraftStatus::PendingApproval));
+        assert_eq!(
+            parse_draft_status("pending"),
+            Some(DraftStatus::PendingApproval)
+        );
         assert_eq!(
             parse_draft_status("pending_approval"),
             Some(DraftStatus::PendingApproval)
         );
-        assert_eq!(parse_draft_status("PENDING"), Some(DraftStatus::PendingApproval));
+        assert_eq!(
+            parse_draft_status("PENDING"),
+            Some(DraftStatus::PendingApproval)
+        );
         assert_eq!(parse_draft_status("sent"), Some(DraftStatus::Sent));
         assert_eq!(parse_draft_status("approved"), Some(DraftStatus::Approved));
         assert_eq!(parse_draft_status("skipped"), Some(DraftStatus::Skipped));
         assert_eq!(parse_draft_status("edited"), Some(DraftStatus::Edited));
-        assert_eq!(parse_draft_status("generated"), Some(DraftStatus::Generated));
+        assert_eq!(
+            parse_draft_status("generated"),
+            Some(DraftStatus::Generated)
+        );
         assert_eq!(parse_draft_status("unknown"), None);
     }
 }

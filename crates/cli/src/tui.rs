@@ -178,7 +178,9 @@ impl TuiState {
                 let sel_opp = self
                     .selected_opp
                     .min(fresh.opportunities.len().saturating_sub(1));
-                let sel_draft = self.selected_draft.min(fresh.drafts.len().saturating_sub(1));
+                let sel_draft = self
+                    .selected_draft
+                    .min(fresh.drafts.len().saturating_sub(1));
                 let sel_app = self
                     .selected_app
                     .min(fresh.applications.len().saturating_sub(1));
@@ -218,7 +220,8 @@ impl TuiState {
             return;
         }
         let max_idx = self.drafts.len() - 1;
-        self.selected_draft = (self.selected_draft as isize + delta).clamp(0, max_idx as isize) as usize;
+        self.selected_draft =
+            (self.selected_draft as isize + delta).clamp(0, max_idx as isize) as usize;
     }
 
     fn move_app_selection(&mut self, delta: isize) {
@@ -226,7 +229,8 @@ impl TuiState {
             return;
         }
         let max_idx = self.applications.len() - 1;
-        self.selected_app = (self.selected_app as isize + delta).clamp(0, max_idx as isize) as usize;
+        self.selected_app =
+            (self.selected_app as isize + delta).clamp(0, max_idx as isize) as usize;
     }
 }
 
@@ -328,7 +332,10 @@ async fn event_loop(
                     },
                     KeyCode::Char('a') if state.active_tab == Tab::DraftsTracking => {
                         if let Some(draft) = state.drafts.get(state.selected_draft).cloned() {
-                            match pipeline.approve_draft(&draft.id, "tui:operator", "tui").await {
+                            match pipeline
+                                .approve_draft(&draft.id, "tui:operator", "tui")
+                                .await
+                            {
                                 Ok(msg) => {
                                     state.refresh(db).await;
                                     state.status_msg = msg;
@@ -530,7 +537,11 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
             Span::styled(
                 if state.paused { "PAUSED" } else { "ACTIVE" },
                 Style::default()
-                    .fg(if state.paused { Color::Red } else { Color::Green })
+                    .fg(if state.paused {
+                        Color::Red
+                    } else {
+                        Color::Green
+                    })
                     .add_modifier(Modifier::BOLD),
             ),
         ]),
@@ -572,7 +583,10 @@ fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiStat
             config.sources.ashby_boards.len(),
             config.sources.workable_accounts.len()
         )),
-        Line::from(format!("  RSS Feeds:    {}", config.sources.rss_feeds.len())),
+        Line::from(format!(
+            "  RSS Feeds:    {}",
+            config.sources.rss_feeds.len()
+        )),
         Line::from(""),
         Line::from(Span::styled(
             "Build Roadmap Status",
@@ -696,10 +710,7 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from(format!(
-                "URL: {}",
-                opp.url.as_deref().unwrap_or("(none)")
-            )),
+            Line::from(format!("URL: {}", opp.url.as_deref().unwrap_or("(none)"))),
             Line::from(format!(
                 "Location: {} | Stage: {} | Score: {}",
                 opp.location.as_deref().unwrap_or("unspecified"),
@@ -915,12 +926,18 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
                 .iter()
                 .find(|o| o.id == app.opportunity_id)
                 .map(|o| format!("{} @ {}", o.title, o.company))
-                .unwrap_or_else(|| app.opportunity_id[..8.min(app.opportunity_id.len())].to_string());
+                .unwrap_or_else(|| {
+                    app.opportunity_id[..8.min(app.opportunity_id.len())].to_string()
+                });
             Row::new(vec![
                 Cell::from(app.status.clone()),
                 Cell::from(app.platform.clone()),
                 Cell::from(opp_label),
-                Cell::from(app.screenshot_path.clone().unwrap_or_else(|| "-".to_string())),
+                Cell::from(
+                    app.screenshot_path
+                        .clone()
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
             ])
             .style(style)
         })
@@ -1002,7 +1019,11 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
         ));
     } else {
         for entry in state.answer_bank.iter().take(12) {
-            let tag = if entry.is_sensitive { "[SENS]" } else { "[STD] " };
+            let tag = if entry.is_sensitive {
+                "[SENS]"
+            } else {
+                "[STD] "
+            };
             bank_lines.push(Line::from(format!(
                 "{} {} => {}",
                 tag, entry.question_pattern, entry.answer
@@ -1167,7 +1188,10 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(format!("  Discover Cron: {}", config.schedule.discover_cron)),
+        Line::from(format!(
+            "  Discover Cron: {}",
+            config.schedule.discover_cron
+        )),
         Line::from(format!("  Track Cron:    {}", config.schedule.track_cron)),
         Line::from(format!("  Digest Cron:   {}", config.schedule.digest_cron)),
         Line::from(format!(
@@ -1191,12 +1215,18 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
             "  Enabled:         {} | Headless: {}",
             config.apply.enabled, config.apply.headless
         )),
-        Line::from(format!("  Sidecar Script:  {}", config.apply.sidecar_script)),
+        Line::from(format!(
+            "  Sidecar Script:  {}",
+            config.apply.sidecar_script
+        )),
         Line::from(format!(
             "  Chrome Binary:   {}",
             config.apply.chrome_path.as_deref().unwrap_or("(auto)")
         )),
-        Line::from(format!("  Screenshots Dir: {}", config.apply.screenshots_dir)),
+        Line::from(format!(
+            "  Screenshots Dir: {}",
+            config.apply.screenshots_dir
+        )),
         Line::from(""),
         Line::from(Span::styled(
             "Plugin API & MCP Support (rmcp)",

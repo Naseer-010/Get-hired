@@ -4,13 +4,13 @@
 //! resumes/notes (via an [`LlmProvider`]), building the atomic evidence bank,
 //! optionally generating embeddings, and persisting everything to SQLite.
 
-use std::path::Path;
 use anyhow::{Context, Result};
+use std::path::Path;
 use tracing::{info, warn};
 
 use get_hired_core::profile::UserProfile;
 use get_hired_llm::provider::{ChatMessage, CompletionRequest, EmbeddingRequest, LlmProvider};
-use get_hired_store::repos::{AuditRepo, EvidenceRepo, ProfileRepo};
+use get_hired_store::repos::{AuditRepo, ProfileRepo};
 use get_hired_store::Database;
 
 /// Ingest a user profile from a JSON, TOML, Markdown, or plain-text file.
@@ -26,8 +26,7 @@ pub async fn ingest_profile(
     parsing_llm: Option<&dyn LlmProvider>,
     embedding_llm: Option<&dyn LlmProvider>,
 ) -> Result<UserProfile> {
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read profile file: {}", path))?;
+    let content = read_resume_text(path).await?;
 
     let ext = Path::new(path)
         .extension()
@@ -38,7 +37,7 @@ pub async fn ingest_profile(
     let mut profile: UserProfile = match ext.as_str() {
         "toml" => toml::from_str(&content).with_context(|| "Failed to parse TOML profile")?,
         "json" => serde_json::from_str(&content).with_context(|| "Failed to parse JSON profile")?,
-        "md" | "txt" => {
+        "md" | "txt" | "pdf" | "docx" => {
             let llm = parsing_llm.ok_or_else(|| {
                 anyhow::anyhow!(
                     "Unstructured '.{}' ingestion requires an LLM provider (configure an API key or pass --faux)",
@@ -48,13 +47,20 @@ pub async fn ingest_profile(
             parse_unstructured_profile(&content, llm).await?
         }
         other => anyhow::bail!(
-            "Unsupported profile extension '.{}'. Use .json, .toml, .md, or .txt",
+            "Unsupported profile extension '.{}'. Use .json, .toml, .md, .txt, .pdf, or .docx",
             other
         ),
     };
 
     info!(name = %profile.name, email = %profile.email, "Parsed user profile");
 
+    anyhow::ensure!(
+        !profile.name.trim().is_empty() && !profile.email.trim().is_empty(),
+        "Profile requires name and email"
+    );
+    if matches!(ext.as_str(), "pdf" | "docx") {
+        profile.resume_path = Some(std::fs::canonicalize(path)?.to_string_lossy().into_owned());
+    }
     // Build atomic evidence bank from profile data
     profile.build_evidence_bank();
 
@@ -91,22 +97,28 @@ pub async fn ingest_profile(
                     );
                 }
                 Err(e) => {
-                    warn!("Skipping evidence embeddings ({}): proceeding with keyword search only", e);
+                    warn!(
+                        "Skipping evidence embeddings ({}): proceeding with keyword search only",
+                        e
+                    );
                 }
             }
         }
     }
 
+    if let Some(current) = ProfileRepo::load(db.pool()).await? {
+        if current.email.eq_ignore_ascii_case(&profile.email) {
+            profile.id = current.id;
+            profile.created_at = current.created_at;
+        }
+    }
     let evidence_count = profile.evidence_bank.entries.len();
     info!(evidence_count, "Built evidence bank from profile");
 
     // Persist profile + evidence bank + audit record
-    ProfileRepo::save(db.pool(), &profile)
+    ProfileRepo::save_with_evidence(db.pool(), &profile)
         .await
         .with_context(|| "Failed to save profile to database")?;
-    EvidenceRepo::replace_bank(db.pool(), &profile.evidence_bank)
-        .await
-        .with_context(|| "Failed to save evidence bank to database")?;
 
     let audit_data = serde_json::json!({
         "source_path": path,
@@ -115,8 +127,77 @@ pub async fn ingest_profile(
     });
     AuditRepo::log(db.pool(), "profile_ingested", None, Some(&audit_data)).await?;
 
-    info!(evidence_count, "Persisted profile and evidence bank to database");
+    info!(
+        evidence_count,
+        "Persisted profile and evidence bank to database"
+    );
     Ok(profile)
+}
+
+/// Extract text locally before the configured model parses the resume.
+/// PDF uses Poppler's pdftotext; DOCX uses Python's standard-library ZIP/XML parser.
+pub async fn read_resume_text(path: &str) -> Result<String> {
+    let canonical = tokio::fs::canonicalize(path)
+        .await
+        .with_context(|| format!("Cannot open resume {path}"))?;
+    anyhow::ensure!(
+        tokio::fs::metadata(&canonical).await?.len() <= 2 * 1024 * 1024,
+        "Resume exceeds 2 MiB limit"
+    );
+    let ext = canonical
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mut command = match ext.as_str() {
+        "pdf" => {
+            let mut cmd = tokio::process::Command::new("pdftotext");
+            cmd.args(["-layout", "-enc", "UTF-8"])
+                .arg(&canonical)
+                .arg("-");
+            cmd
+        }
+        "docx" => {
+            let mut cmd = tokio::process::Command::new("python3");
+            cmd.arg("-c")
+                .arg(
+                    r#"import sys,zipfile,xml.etree.ElementTree as E
+with zipfile.ZipFile(sys.argv[1]) as z:
+    info=z.getinfo('word/document.xml')
+    if info.file_size>4*1024*1024: raise ValueError('DOCX document exceeds 4 MiB extracted limit')
+    root=E.fromstring(z.read(info))
+    ns={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+    print('\n'.join(''.join(p.itertext()) for p in root.findall('.//w:p',ns)))
+"#,
+                )
+                .arg(&canonical);
+            cmd
+        }
+        _ => return Ok(tokio::fs::read_to_string(canonical).await?),
+    };
+    command.kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
+        .await
+        .context("Resume text extraction timed out")?
+        .context("Resume extraction requires pdftotext (PDF) or python3 (DOCX)")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "Resume extraction failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+            .chars()
+            .take(500)
+            .collect::<String>()
+    );
+    anyhow::ensure!(
+        output.stdout.len() <= 2 * 1024 * 1024,
+        "Extracted resume exceeds 2 MiB limit"
+    );
+    let text = String::from_utf8(output.stdout).context("Extracted resume is not UTF-8")?;
+    anyhow::ensure!(
+        !text.trim().is_empty(),
+        "Resume contains no extractable text; scanned PDFs require OCR before ingestion"
+    );
+    Ok(text)
 }
 
 /// Use an LLM provider to extract a structured [`UserProfile`] from raw resume / notes text.
@@ -319,5 +400,27 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
         db.close().await;
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::*;
+    #[tokio::test]
+    async fn docx_text_is_extracted_locally_with_paragraphs() {
+        let path = std::env::temp_dir().join(format!("resume-{}.docx", uuid::Uuid::new_v4()));
+        let result=tokio::process::Command::new("python3").arg("-c").arg(r#"import sys,zipfile
+with zipfile.ZipFile(sys.argv[1],'w') as z:
+    z.writestr('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Ada &amp; Rust</w:t></w:r></w:p><w:p><w:r><w:t>Backend projects</w:t></w:r></w:p></w:body></w:document>')
+"#).arg(&path).status().await.unwrap();
+        assert!(result.success());
+        assert_eq!(
+            read_resume_text(path.to_str().unwrap())
+                .await
+                .unwrap()
+                .trim(),
+            "Ada & Rust\nBackend projects"
+        );
+        tokio::fs::remove_file(path).await.unwrap();
     }
 }
