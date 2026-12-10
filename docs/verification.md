@@ -4,6 +4,7 @@ The original implementation gaps are covered by concrete workflows and regressio
 
 | Area | Implementation | Verification |
 |---|---|---|
+| Container packaging | Non-root release image, persistent data/config volumes, packaged Playwright, graceful container stop/restart | `scripts/container_smoke.py`; Chromium fixtures run inside the image |
 | Continuous operation | Foreground service, user systemd installer, startup recovery, persistent pause, single-instance lock, worker supervision, SIGTERM handling | `scripts/smoke.py`; systemd unit validation |
 | Profile changes | Filesystem events plus polling, PDF/DOCX extraction, transactional profile/evidence/history snapshots, retry-safe resume refresh | CLI ingestion/monitoring tests; store rollback and snapshot tests |
 | GitHub understanding | Explicit private opt-in, account/token guard, repository README/languages/files, verified authored commits, historical cursors, ETags/backoff | Monitoring fixture tests; inspect source-linked evidence with `profile evidence` |
@@ -16,7 +17,7 @@ The original implementation gaps are covered by concrete workflows and regressio
 | Models | Role-specific providers, native Gemini/Anthropic and compatible endpoints, context/output budgets, deadlines, declared capabilities | Model adapter/guard tests; `doctor --probe-models`; optional model/mock-email smoke |
 | Configuration | Defaults, file, double-underscore environment, explicit CLI overrides; authoritative runtime policy; atomic protected config writes | Config round-trip tests; isolated CLI smoke |
 
-Run the commands in the README's verification section after changing the code. CI runs formatting, Clippy, workspace tests, the offline lifecycle smoke test, and the Chromium fixture suite. Live inference tests are explicitly opt-in and do not deliver email.
+Run the commands in the README's verification section after changing the code. CI runs formatting, Clippy, workspace tests, the offline lifecycle smoke test, the Chromium fixture suite, and a non-root container build/runtime check. Live inference tests are explicitly opt-in and do not deliver email.
 
 ## What requires deployment credentials
 

@@ -413,4 +413,6 @@ python3 scripts/smoke.py
 cd sidecar/playwright && npm ci && npx playwright install chromium && npm test
 ```
 
+For container verification, build the image and run `python3 scripts/container_smoke.py --image get-hired:local`; see the [operations guide](docs/operations.md#containers).
+
 The isolated smoke test exercises onboarding, a full offline pass, dry-run approval, configuration overrides, the single-instance service lock, and graceful SIGTERM shutdown. Browser tests use local fixture forms in real Chromium. The optional real-model test in `crates/outreach/tests` makes inference requests with mock email delivery; authenticated Gmail, Telegram, private GitHub, and employer portals need your own credentials and an integration check in your deployment.

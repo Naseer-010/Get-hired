@@ -1,5 +1,8 @@
 name: Verify
 on: [push, pull_request]
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -28,3 +31,10 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: sidecar/playwright
       - run: node --test sidecar/playwright/session.test.mjs
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t get-hired:ci .
+      - run: python3 scripts/container_smoke.py --image get-hired:ci

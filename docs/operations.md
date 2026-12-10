@@ -85,6 +85,15 @@ The container supplies database/artifact paths through environment overrides. Ge
 
 The config mount is read-only. Configure and authorize Gmail on the host before the ownership change, then copy the resulting protected config into `agent-config/config.toml`. Use the same config for ingestion and serving. For later edits use `sudoedit agent-config/config.toml`, retain owner 10001 and mode 0600, then run `docker compose restart agent`. Other mounted resume files also need read access for UID 10001; keeping them inside the private `agent-config` directory is the simplest arrangement. Container images have their own toolchain/browser dependencies; validate a build on the host where you intend to deploy them.
 
+Validate the image without credentials or external delivery:
+
+```bash
+docker build -t get-hired:local .
+python3 scripts/container_smoke.py --image get-hired:local
+```
+
+The smoke test uses dedicated temporary volumes, runs as the image's non-root user, checks state and service restarts, and exercises local browser forms. It cleans up its containers and volumes. On restricted Linux hosts that report `veth ... operation not supported`, use `docker build --network host ...` and add `--network host` to the smoke command; normal Docker bridge networking must be available for the default Compose setup.
+
 Do not run a local service and a container against the same database simultaneously. Browser session artifacts can contain personal data and credentials; protect the persistent data volume.
 
 ## Review and delivery recovery
