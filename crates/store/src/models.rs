@@ -1,6 +1,5 @@
 //! Database row types for sqlx queries.
 
-
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -154,6 +153,3 @@ pub struct ApplicationRow {
     pub submitted_at: Option<String>,
     pub created_at: String,
 }
-
-
-

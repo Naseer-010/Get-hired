@@ -4,9 +4,9 @@
 //! audit log, evidence bank, and answer bank.
 
 pub mod db;
+pub mod error;
 pub mod models;
 pub mod repos;
-pub mod error;
 
 pub use db::Database;
 pub use error::StoreError;

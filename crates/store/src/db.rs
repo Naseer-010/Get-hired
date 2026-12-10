@@ -33,7 +33,8 @@ impl Database {
             .filename(path)
             .create_if_missing(true)
             .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true);
+            .foreign_keys(true)
+            .busy_timeout(std::time::Duration::from_secs(10));
 
         if is_memory {
             options = options.journal_mode(SqliteJournalMode::Memory);
@@ -70,8 +71,17 @@ impl Database {
 
         sqlx::raw_sql(m1).execute(&self.pool).await?;
         sqlx::raw_sql(m2).execute(&self.pool).await?;
-        sqlx::raw_sql(include_str!("../migrations/003_monitoring.sql")).execute(&self.pool).await?;
+        sqlx::raw_sql(include_str!("../migrations/003_monitoring.sql"))
+            .execute(&self.pool)
+            .await?;
 
+        sqlx::raw_sql(include_str!("../migrations/004_learning_history.sql"))
+            .execute(&self.pool)
+            .await?;
+
+        sqlx::raw_sql(include_str!("../migrations/005_operations.sql"))
+            .execute(&self.pool)
+            .await?;
         info!("Database migrations complete");
         Ok(())
     }
