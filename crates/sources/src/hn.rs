@@ -160,7 +160,8 @@ fn parse_comment_to_opportunity(
 
 fn extract_first_url(text: &str) -> Option<String> {
     for tok in text.split_whitespace() {
-        let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '<' | '>'));
+        let clean =
+            tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '<' | '>'));
         if clean.starts_with("https://") || clean.starts_with("http://") {
             return Some(clean.to_string());
         }
@@ -170,7 +171,8 @@ fn extract_first_url(text: &str) -> Option<String> {
 
 fn extract_first_email(text: &str) -> Option<String> {
     for tok in text.split_whitespace() {
-        let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '<' | '>' | ':'));
+        let clean =
+            tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '<' | '>' | ':'));
         if clean.contains('@') && clean.contains('.') && !clean.starts_with('@') {
             if let Some((_, domain)) = clean.split_once('@') {
                 if domain.contains('.') && !domain.contains('/') {
@@ -217,7 +219,10 @@ impl Source for HnSource {
         debug!("Fetching HN thread {}", item_url);
         let item_resp = self.client.get(&item_url).send().await?;
         if !item_resp.status().is_success() {
-            anyhow::bail!("HN Algolia item fetch failed with status {}", item_resp.status());
+            anyhow::bail!(
+                "HN Algolia item fetch failed with status {}",
+                item_resp.status()
+            );
         }
         let body = item_resp.text().await?;
         self.parse_thread_json(&body, ctx)

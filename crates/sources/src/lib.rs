@@ -10,12 +10,14 @@
 pub mod ats;
 pub mod faux;
 pub mod hn;
+pub mod remotive;
 pub mod rss;
 pub mod yc;
 
 pub use ats::{AshbySource, GreenhouseSource, LeverSource, WorkableSource};
 pub use faux::FauxSource;
 pub use hn::HnSource;
+pub use remotive::RemotiveSource;
 pub use rss::RssSource;
 pub use yc::{YcSource, DEFAULT_YC_HIRING_URL};
 

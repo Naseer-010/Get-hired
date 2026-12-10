@@ -26,7 +26,11 @@ impl FauxSource {
             "YC W25 startup building a low-latency distributed storage engine in Rust and tokio."
                 .to_string(),
         );
-        yc.tags = vec!["yc:W25".to_string(), "Early".to_string(), "Infrastructure".to_string()];
+        yc.tags = vec![
+            "yc:W25".to_string(),
+            "Early".to_string(),
+            "Infrastructure".to_string(),
+        ];
 
         let mut hn = Opportunity::new(
             "Senior Backend Engineer (Rust / Distributed Cache)",
@@ -38,7 +42,7 @@ impl FauxSource {
         hn.location = Some("Remote".to_string());
         hn.remote = Some(true);
         hn.description = Some(
-            "High-throughput real-time event pipeline processing 10M+ events/day in Rust and PostgreSQL."
+            "High-throughput real-time event pipeline processing 10M+ events/day in Rust and PostgreSQL. Elena Vance, CTO: elena@pulsestream.example."
                 .to_string(),
         );
         hn.tags = vec!["hn_whoishiring".to_string()];

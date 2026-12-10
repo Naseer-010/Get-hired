@@ -512,7 +512,8 @@ mod tests {
     #[test]
     fn test_lever_parsing() {
         let json = r#"[{"id":"abc-1","text":"Founding Systems Engineer","hostedUrl":"https://jobs.lever.co/acme/abc-1","descriptionPlain":"Work on distributed storage","categories":{"location":"San Francisco","team":"Infra"}}]"#;
-        let opps = LeverSource::parse_postings_json("acme", json, &SourceContext::default()).unwrap();
+        let opps =
+            LeverSource::parse_postings_json("acme", json, &SourceContext::default()).unwrap();
         assert_eq!(opps.len(), 1);
         assert_eq!(opps[0].title, "Founding Systems Engineer");
         assert_eq!(opps[0].source_id.as_deref(), Some("lever:acme:abc-1"));

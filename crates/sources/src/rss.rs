@@ -44,12 +44,7 @@ impl RssSource {
             let summary = entry
                 .summary
                 .map(|s| html_to_text(&s.content))
-                .or_else(|| {
-                    entry
-                        .content
-                        .and_then(|c| c.body)
-                        .map(|b| html_to_text(&b))
-                });
+                .or_else(|| entry.content.and_then(|c| c.body).map(|b| html_to_text(&b)));
 
             let hay = format!("{} {}", title, summary.as_deref().unwrap_or(""));
             if !matches_filters(&hay, &ctx.filters) {
