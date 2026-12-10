@@ -23,7 +23,7 @@ dry_run = true
 # Optional explicit path to your candidate profile file (JSON/TOML/MD; default: unset, uses <data_dir>/profile.json)
 # profile_path = "~/.local/share/get-hired/profile.json"
 
-# Sources opted into automatic approval without human click when dry_run = false (use with caution; default: [])
+# Deprecated compatibility field: ignored; outbound actions require human approval.
 auto_approve_sources = []
 
 # --- LLM Configuration ---
@@ -153,7 +153,7 @@ max_followups = 2
 followup_interval_days = 5
 # Safety-layer dry-run flag; mirrors top-level dry_run (default: true)
 dry_run = true
-# If true, skip the manual approval gate for applications (default: false)
+# Reserved compatibility field: does not bypass the human approval gate.
 auto_submit = false
 
 # --- Scoring Rubric Weights ---
@@ -205,3 +205,20 @@ enabled = true
 # env = {}                                        # Extra environment variables (default: {})
 # read_only = true                                # Allow discovered tools during dossier research (default: true)
 # enabled = true                                  # Whether this server is active (default: true)
+
+# --- Always-on profile monitoring (opt-in; no outbound actions) ---
+[monitoring]
+# Monitor public GitHub repositories and recent contribution activity.
+# Uses GITHUB_TOKEN from the environment when set; never needs write access.
+github_enabled = false
+# Defaults to the username/URL in the ingested profile.
+# github_username = "your-username"
+# Explicit local resume sources: JSON, TOML, Markdown, or text (not PDF/DOCX).
+# JSON/TOML need no model; Markdown/text are sent to the drafting provider.
+resume_paths = []
+# Poll on startup and every 15 minutes in `serve`; minimum effective interval 60s.
+interval_seconds = 900
+# Repositories: at most this many pages of 100; event feed: at most 3 pages.
+github_max_pages = 10
+# Store approve/skip/edit signals and apply bounded company preference adjustments.
+learning_enabled = true

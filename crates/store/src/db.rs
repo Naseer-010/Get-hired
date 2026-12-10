@@ -70,6 +70,7 @@ impl Database {
 
         sqlx::raw_sql(m1).execute(&self.pool).await?;
         sqlx::raw_sql(m2).execute(&self.pool).await?;
+        sqlx::raw_sql(include_str!("../migrations/003_monitoring.sql")).execute(&self.pool).await?;
 
         info!("Database migrations complete");
         Ok(())

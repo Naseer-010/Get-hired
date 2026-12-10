@@ -115,6 +115,7 @@ pub struct Pipeline {
     paused: Arc<AtomicBool>,
     dry_run: bool,
     max_retries: i32,
+    learning_enabled: bool,
 }
 
 impl Pipeline {
@@ -150,6 +151,7 @@ impl Pipeline {
             auto_approve_sources: HashSet::new(),
             paused: Arc::new(AtomicBool::new(false)),
             dry_run,
+            learning_enabled: true,
             max_retries: 3,
         }
     }
@@ -162,18 +164,15 @@ impl Pipeline {
         email_sender: Arc<dyn EmailSender>,
         sender_email: Option<String>,
         safety: SafetyLimits,
-        auto_approve_sources: Vec<String>,
+        _auto_approve_sources: Vec<String>,
     ) -> Self {
-        let mut gate = ApprovalGate::new(self.dry_run);
-        for src in &auto_approve_sources {
-            gate.allow_auto_source(src);
-        }
+        let gate = ApprovalGate::new(self.dry_run);
         self.drafter = Some(drafter);
         self.followup_gen = Some(followup_gen);
         self.email_sender = Some(email_sender);
         self.sender_email = sender_email;
         self.safety = safety;
-        self.auto_approve_sources = auto_approve_sources.into_iter().collect();
+        self.auto_approve_sources = HashSet::new();
         self.approval_gate = Arc::new(RwLock::new(gate));
         self
     }
@@ -202,6 +201,20 @@ impl Pipeline {
 
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn with_learning(mut self, enabled: bool) -> Self {
+        self.learning_enabled = enabled;
+        self
+    }
+
+    async fn record_choice(&self, subject: &str, opp: &str, choice: &str, details: Option<&str>) -> anyhow::Result<()> {
+        if self.learning_enabled {
+            if let Some(profile) = ProfileRepo::load(self.db.pool()).await? {
+                get_hired_store::repos::LearningRepo::record(self.db.pool(), &profile.id.to_string(), subject, opp, choice, details).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn set_paused(&self, paused: bool) {
@@ -381,7 +394,17 @@ impl Pipeline {
             }
 
             match self.scorer.score(&opp, profile).await {
-                Ok(score_out) => {
+                Ok(mut score_out) => {
+                    if self.learning_enabled && !profile.preferences.excluded_companies.iter().any(|c| c.eq_ignore_ascii_case(&opp.company)) {
+                        match get_hired_store::repos::LearningRepo::adjustment(self.db.pool(), &profile.id.to_string(), &opp.company).await {
+                            Ok(delta) if delta != 0.0 => {
+                                score_out.score = (score_out.score + delta).clamp(0.0, 1.0);
+                                score_out.reasons.push(format!("Learned company preference adjustment: {delta:+.2}"));
+                            },
+                            Ok(_) => {},
+                            Err(e) => report.errors.push(format!("Feedback lookup failed: {e}")),
+                        }
+                    }
                     report.scored += 1;
                     let next_stage = if score_out.score >= threshold {
                         report.above_threshold += 1;
@@ -1060,6 +1083,7 @@ impl Pipeline {
             OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string()).await?;
         let opp = OpportunityRepo::row_to_domain(&opp_row)?;
 
+        self.record_choice(app_id, &app.opportunity_id.to_string(), "approve", None).await?;
         self.execute_approved_application(
             &app,
             &opp,
@@ -1192,6 +1216,8 @@ impl Pipeline {
     /// Skip an application and mark its opportunity skipped.
     pub async fn skip_application(&self, app_id: &str) -> anyhow::Result<()> {
         let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        anyhow::ensure!(!matches!(app.status, ApplicationStatus::Submitted), "Cannot skip a submitted application");
+        self.record_choice(app_id, &app.opportunity_id.to_string(), "skip", None).await?;
         ApplicationRepo::update_status(
             self.db.pool(),
             app_id,
@@ -1595,6 +1621,7 @@ impl Pipeline {
             .await?
             .unwrap_or_else(|| UserProfile::new("Candidate", "candidate@example.com"));
 
+        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "approve", None).await?;
         self.execute_approved_draft(
             &draft,
             &opp,
@@ -1759,7 +1786,7 @@ impl Pipeline {
                 .await;
             }
         } else {
-            let _approved = self.approval_gate.read().await.mint((), decision)?;
+            anyhow::bail!("DM delivery is not implemented; copy the draft for manual sending. It has not been marked sent.");
         }
 
         DraftRepo::update_status(self.db.pool(), &draft_id_str, DraftStatus::Sent).await?;
@@ -1788,6 +1815,8 @@ impl Pipeline {
 
     /// Update a draft's body after user edit and re-send the approval card.
     pub async fn edit_draft(&self, draft_id: &str, new_body: &str) -> anyhow::Result<()> {
+        let current = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
+        anyhow::ensure!(!matches!(current.status, DraftStatus::Sent | DraftStatus::Skipped), "Only pending drafts can be edited");
         DraftRepo::update_body_and_status(
             self.db.pool(),
             draft_id,
@@ -1818,6 +1847,7 @@ impl Pipeline {
         )
         .await;
 
+        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "edit", Some(new_body)).await?;
         if let Some(ref ch) = self.channel {
             let claims = lookup_evidence_claims(&profile, &draft.evidence_refs);
             let card = format_draft_approval_card(
@@ -1836,6 +1866,8 @@ impl Pipeline {
     /// Skip a pending draft and mark its opportunity skipped.
     pub async fn skip_draft(&self, draft_id: &str) -> anyhow::Result<()> {
         let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
+        anyhow::ensure!(draft.status != DraftStatus::Sent, "Cannot skip a sent draft");
+        self.record_choice(draft_id, &draft.opportunity_id.to_string(), "skip", None).await?;
         DraftRepo::update_status(self.db.pool(), draft_id, DraftStatus::Skipped).await?;
         OpportunityRepo::update_stage(
             self.db.pool(),
@@ -2132,6 +2164,34 @@ mod tests {
     use get_hired_sources::FauxSource;
 
     #[tokio::test]
+    async fn learned_scores_respect_exclusions_and_disable_switch() {
+        let db = Database::in_memory().await.unwrap();
+        let mut profile = UserProfile::new("Ada", "ada@example.com");
+        profile.preferences.excluded_companies.push("Excluded".into());
+        ProfileRepo::save(db.pool(), &profile).await.unwrap();
+        let llm = Arc::new(FauxProvider::new());
+        let mut pipeline = Pipeline::new(db.clone(), vec![], OpportunityScorer::new(llm.clone()),
+            DossierResearcher::offline(llm.clone()).unwrap(), HookRegistry::new(), None, true);
+        let opts = RunOptions { run_discover: false, run_score: true, run_research: false,
+            send_digest: false, ..Default::default() };
+        for (company, enabled, expected) in [("Acme", true, 0.73), ("Excluded", true, 0.0), ("Disabled", false, 0.7)] {
+            let opp = Opportunity::new("Engineer", company, SourceKind::YcDirectory);
+            OpportunityRepo::insert(db.pool(), &opp).await.unwrap();
+            get_hired_store::repos::LearningRepo::record(db.pool(), &profile.id.to_string(),
+                &format!("explicit:{}", opp.id), &opp.id.to_string(), "prefer", None).await.unwrap();
+            if company != "Excluded" { llm.queue_response(r#"{"score":0.7,"reasons":[]}"#); }
+            pipeline.learning_enabled = enabled;
+            let report = pipeline.run_once(&opts).await.unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let row = OpportunityRepo::get_by_id(db.pool(), &opp.id.to_string()).await.unwrap();
+            assert!((row.score.unwrap() - expected).abs() < 1e-9);
+        }
+        let before = get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string()).await.unwrap().len();
+        pipeline.record_choice("ignored", "missing", "skip", None).await.unwrap();
+        assert_eq!(get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string()).await.unwrap().len(), before);
+    }
+
+    #[tokio::test]
     async fn test_end_to_end_goal2_pipeline_with_faux_and_mock_channel() {
         let db = Database::in_memory().await.unwrap();
 
@@ -2303,7 +2363,7 @@ mod tests {
                 dry_run: false,
                 ..Default::default()
             },
-            vec![],
+            vec!["hacker_news".to_string()],
         );
 
         let opts = RunOptions {
@@ -2315,6 +2375,8 @@ mod tests {
 
         let report = pipeline.run_once(&opts).await.unwrap();
         assert_eq!(report.drafts_generated, 1);
+        assert_eq!(report.auto_sent, 0);
+        assert!(mock_email.sent_emails().is_empty());
 
         let cards = mock_ch.sent_messages();
         assert_eq!(cards.len(), 1);
@@ -2333,7 +2395,19 @@ mod tests {
             .await;
 
         assert_eq!(mock_email.sent_emails().len(), 1);
+        let feedback = get_hired_store::repos::LearningRepo::list(db.pool(), &profile.id.to_string()).await.unwrap();
+        assert_eq!(feedback.len(), 1);
+        assert_eq!(feedback[0].choice, "approve");
         assert_eq!(mock_email.sent_emails()[0].to, "elena@pulsestream.example");
+        let mut dm = DraftRepo::get_by_id(db.pool(), &draft_id).await.unwrap();
+        dm.id = Id::new();
+        dm.channel = MessageChannel::LinkedIn;
+        dm.status = DraftStatus::PendingApproval;
+        DraftRepo::insert(db.pool(), &dm).await.unwrap();
+        assert!(pipeline.approve_draft(&dm.id.to_string(), "user", "cli").await.is_err());
+        assert_eq!(DraftRepo::get_by_id(db.pool(), &dm.id.to_string()).await.unwrap().status, DraftStatus::PendingApproval);
+        assert_eq!(mock_email.sent_emails().len(), 1);
+
 
         let followups = FollowupRepo::recent(db.pool(), 10).await.unwrap();
         assert_eq!(followups.len(), 1);
@@ -2417,7 +2491,7 @@ mod tests {
                 dry_run: false,
                 ..Default::default()
             },
-            vec![],
+            vec!["greenhouse".to_string()],
         )
         .with_apply(mock_driver.clone(), llm, shot_dir.to_string_lossy().to_string());
 
