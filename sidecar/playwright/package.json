@@ -7,5 +7,9 @@
   "main": "index.mjs",
   "dependencies": {
     "playwright": "^1.49.0"
+  },
+  "scripts": {
+    "test": "node --test session.test.mjs",
+    "check": "node --check index.mjs"
   }
 }
