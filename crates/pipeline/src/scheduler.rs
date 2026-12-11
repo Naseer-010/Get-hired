@@ -37,6 +37,16 @@ impl Default for ScheduleConfig {
     }
 }
 
+impl ScheduleConfig {
+    /// Validate all expressions without starting any jobs or making network requests.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for expression in [&self.discover_cron, &self.track_cron, &self.digest_cron] {
+            let _ = Job::new_async(expression.as_str(), |_, _| Box::pin(async {}))?;
+        }
+        Ok(())
+    }
+}
+
 /// Start the cron scheduler for periodic discovery/drafting, reply tracking, and daily digests.
 pub async fn start_scheduler(
     pipeline: Arc<Pipeline>,

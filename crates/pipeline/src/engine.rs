@@ -118,8 +118,10 @@ pub struct Pipeline {
     learning_enabled: bool,
     run_lock: Mutex<()>,
     action_lock: Mutex<()>,
+    pause_lock: Mutex<()>,
     configured_rubric: Option<get_hired_core::types::ScoringRubric>,
     source_filters: Vec<String>,
+    stopping: tokio::sync::watch::Sender<bool>,
 }
 
 impl Pipeline {
@@ -159,8 +161,10 @@ impl Pipeline {
             max_retries: 3,
             run_lock: Mutex::new(()),
             action_lock: Mutex::new(()),
+            pause_lock: Mutex::new(()),
             configured_rubric: None,
             source_filters: vec![],
+            stopping: tokio::sync::watch::channel(false).0,
         }
     }
 
@@ -255,9 +259,15 @@ impl Pipeline {
         Ok(())
     }
 
-    pub async fn set_paused(&self, paused: bool) {
+    async fn apply_paused_state(&self, paused: bool) {
+        let mut gate = self.approval_gate.write().await;
+        let paused = paused || *self.stopping.borrow();
         self.paused.store(paused, Ordering::SeqCst);
-        self.approval_gate.write().await.set_paused(paused);
+        gate.set_paused(paused);
+    }
+
+    pub async fn set_paused(&self, paused: bool) {
+        let _guard = self.pause_lock.lock().await;
         if let Err(error) = get_hired_store::repos::LearningRepo::set_state(
             self.db.pool(),
             "service:paused",
@@ -267,6 +277,18 @@ impl Pipeline {
         {
             error!(%error, "Could not persist pause state");
         }
+        self.apply_paused_state(paused).await;
+    }
+
+    /// Observe durable console state without writing an older observed value back to SQLite.
+    pub async fn sync_pause_from_store(&self) -> anyhow::Result<()> {
+        let _guard = self.pause_lock.lock().await;
+        let paused = get_hired_store::repos::LearningRepo::state(self.db.pool(), "service:paused")
+            .await?
+            .as_deref()
+            == Some("true");
+        self.apply_paused_state(paused).await;
+        Ok(())
     }
 
     pub fn paused_flag(&self) -> Arc<AtomicBool> {
@@ -276,6 +298,29 @@ impl Pipeline {
     /// Execute requested pipeline stages sequentially with SQLite state persistence.
     #[instrument(skip(self, opts))]
     pub async fn run_once(&self, opts: &RunOptions) -> anyhow::Result<PipelineReport> {
+        let mut cancelled = self.stopping.subscribe();
+        anyhow::ensure!(!*cancelled.borrow(), "Pipeline is reloading");
+        tokio::select! {
+            result = self.run_once_inner(opts) => result,
+            _ = cancelled.changed() => anyhow::bail!("Pipeline work stopped for configuration reload"),
+        }
+    }
+
+    /// Stop old scheduled work and wait for approved external actions before reconfiguration.
+    /// This deliberately does not change the user's durable pause setting.
+    pub async fn quiesce(&self) {
+        self.stopping.send_replace(true);
+        self.apply_paused_state(true).await;
+        let _run = self.run_lock.lock().await;
+        let _action = self.action_lock.lock().await;
+        if let Some(driver) = &self.browser_driver {
+            if let Err(error) = driver.close().await {
+                warn!(%error, "Browser shutdown during reload failed");
+            }
+        }
+    }
+
+    async fn run_once_inner(&self, opts: &RunOptions) -> anyhow::Result<PipelineReport> {
         let _run = self.run_lock.lock().await;
         let mut report = PipelineReport::default();
 
@@ -1242,6 +1287,10 @@ impl Pipeline {
         channel_name: &str,
     ) -> anyhow::Result<String> {
         let _action = self.action_lock.lock().await;
+        anyhow::ensure!(
+            !*self.stopping.borrow(),
+            "Service is reloading or stopping; retry after it is ready"
+        );
         let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
         if matches!(
             app.status,
@@ -2047,6 +2096,10 @@ impl Pipeline {
         expected_revision: Option<&str>,
     ) -> anyhow::Result<String> {
         let _action = self.action_lock.lock().await;
+        anyhow::ensure!(
+            !*self.stopping.borrow(),
+            "Service is reloading or stopping; retry after it is ready"
+        );
         let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
         if let Some(expected) = expected_revision {
             anyhow::ensure!(
@@ -2384,6 +2437,10 @@ impl Pipeline {
     /// Replace a stale draft with freshly verified text and evidence under a new approval ID.
     pub async fn regenerate_draft(&self, draft_id: &str) -> anyhow::Result<String> {
         let _action = self.action_lock.lock().await;
+        anyhow::ensure!(
+            !*self.stopping.borrow(),
+            "Service is reloading or stopping; retry after it is ready"
+        );
         let old = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
         anyhow::ensure!(
             !matches!(old.status, DraftStatus::Sent | DraftStatus::Skipped),
@@ -2453,6 +2510,10 @@ impl Pipeline {
     /// Update a draft's body after user edit and re-send the approval card.
     pub async fn edit_draft(&self, draft_id: &str, new_body: &str) -> anyhow::Result<()> {
         let _action = self.action_lock.lock().await;
+        anyhow::ensure!(
+            !*self.stopping.borrow(),
+            "Service is reloading or stopping; retry after it is ready"
+        );
         let current = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
         anyhow::ensure!(
             !matches!(current.status, DraftStatus::Sent | DraftStatus::Skipped),
@@ -2535,6 +2596,9 @@ impl Pipeline {
 
     /// Handle inbound control, approval, edit, and Answer Bank replies from Telegram or TUI.
     pub async fn handle_inbound(&self, inbound: Inbound) {
+        if *self.stopping.borrow() {
+            return;
+        }
         match inbound.kind {
             InboundKind::Pause => {
                 self.set_paused(true).await;
@@ -2826,6 +2890,47 @@ mod tests {
     use get_hired_llm::faux::FauxProvider;
     use get_hired_outreach::MockEmailSender;
     use get_hired_sources::FauxSource;
+
+    #[tokio::test]
+    async fn observing_pause_and_quiescing_do_not_overwrite_durable_user_state() {
+        let db = Database::in_memory().await.unwrap();
+        let llm = Arc::new(FauxProvider::new());
+        let pipeline = Pipeline::new(
+            db.clone(),
+            vec![],
+            OpportunityScorer::new(llm.clone()),
+            DossierResearcher::offline(llm).unwrap(),
+            HookRegistry::new(),
+            None,
+            true,
+        );
+        pipeline.set_paused(true).await;
+        pipeline.sync_pause_from_store().await.unwrap();
+        assert!(pipeline.is_paused());
+        get_hired_store::repos::LearningRepo::set_state(db.pool(), "service:paused", "false")
+            .await
+            .unwrap();
+        pipeline.sync_pause_from_store().await.unwrap();
+        assert!(!pipeline.is_paused());
+        pipeline.quiesce().await;
+        assert!(pipeline.is_paused());
+        pipeline.sync_pause_from_store().await.unwrap();
+        assert!(pipeline.is_paused());
+        assert_eq!(
+            get_hired_store::repos::LearningRepo::state(db.pool(), "service:paused")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("false")
+        );
+        assert!(pipeline.run_once(&RunOptions::default()).await.is_err());
+        assert!(pipeline
+            .approve_draft("missing", "test", "cli")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("stopping"));
+    }
 
     #[tokio::test]
     async fn learned_scores_respect_exclusions_and_disable_switch() {
