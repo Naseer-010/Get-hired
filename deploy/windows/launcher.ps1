@@ -70,25 +70,12 @@ function Read-Yes([string]$Label, [bool]$Default = $false) {
     $answer = Read-Answer ($Label + ' (y/n)') $(if ($Default) { 'y' } else { 'n' })
     return $answer -match '^(?i)y(es)?$'
 }
-function Read-List([string]$Label, $Default = @()) {
-    $text = Read-Answer ($Label + ' (comma-separated; - clears)') (@($Default) -join ', ')
-    if ($text -eq '-' -or -not $text) { return ,@() }
-    return ,@($text.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-}
-function Read-Number([string]$Label, [int]$Default, [int]$Min, [int]$Max) {
-    while ($true) {
-        $value = Read-Answer $Label ([string]$Default)
-        $parsed = 0
-        if ([int]::TryParse($value, [ref]$parsed) -and $parsed -ge $Min -and $parsed -le $Max) { return $parsed }
-        Write-Host "Enter a number between $Min and $Max." -ForegroundColor Yellow
-    }
-}
 function New-Settings {
     return [pscustomobject]@{
-        Version = 1; ScoringModel = 'qwen2.5:14b-instruct'; DraftingModel = 'qwen2.5:14b-instruct'
+        Version = 2; ScoringModel = 'qwen2.5:14b-instruct'; DraftingModel = 'qwen2.5:14b-instruct'
         EmbeddingModel = 'qwen3-embedding:0.6b'; ContextTokens = 16384; TimeoutSeconds = 300
         BrowserEnabled = $true; SourceHash = ''; LastProfileHash = ''; NodeReady = $false
-        SetupComplete = $false; GithubUsername = ''
+        SetupComplete = $false; NativeSetup = $false; GithubUsername = ''
     }
 }
 function Load-Settings {
@@ -243,6 +230,10 @@ function Ensure-AgentBinary {
 }
 function Ensure-Browser([string]$Source) {
     if (-not $script:Settings.BrowserEnabled) { return }
+    if ($Mode -eq 'background') {
+        if (-not (Find-Executable @('node.exe')) -or -not (Test-Path -LiteralPath (Join-Path $Source 'sidecar\playwright\node_modules\playwright'))) { throw 'Browser dependencies need setup. Run the launcher interactively first.' }
+        return
+    }
     $node = Find-Executable @('node.exe')
     if ($node) {
         $version = & $node --version
@@ -267,10 +258,11 @@ function Test-Ollama {
     try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/version' -TimeoutSec 3; return $true }
     catch { return $false }
 }
-function Ensure-Ollama {
+function Ensure-Ollama([switch]$NoInstall) {
     Refresh-Path
     $ollama = Find-Executable @('ollama.exe')
-    if (-not $ollama) { Install-WingetPackage 'Ollama.Ollama'; $ollama = Find-Executable @('ollama.exe') }
+    if (Test-Ollama) { return $ollama }
+    if (-not $ollama -and -not $NoInstall) { Install-WingetPackage 'Ollama.Ollama'; $ollama = Find-Executable @('ollama.exe') }
     if (-not $ollama) { throw 'Ollama was not found after installation. Restart the launcher.' }
     # Applied when this launcher starts a server. Existing tray servers retain their own settings.
     $env:OLLAMA_HOST = '127.0.0.1:11434'
@@ -364,109 +356,21 @@ function Apply-Models {
     Update-ConfigValue 'embedding_llm' 'context_window' 8192
     Update-ConfigValue 'embedding_llm' 'timeout_seconds' $script:Settings.TimeoutSeconds
 }
-function Read-ModelSettings {
-    Write-Host 'Recommended for 16 GB VRAM: one qwen2.5:14b-instruct chat model (9.0 GB), plus qwen3-embedding:0.6b (639 MB).'
-    Write-Host 'For a faster/lighter option choose qwen2.5:7b-instruct (4.7 GB). Custom local Ollama tags are supported.'
-    $script:Settings.ScoringModel = Normalize-Model (Read-Answer 'Scoring/research model' $script:Settings.ScoringModel -Required)
-    $script:Settings.DraftingModel = Normalize-Model (Read-Answer 'Drafting/verification/chat model' $script:Settings.DraftingModel -Required)
-    $script:Settings.EmbeddingModel = Normalize-Model (Read-Answer 'Embedding model' $script:Settings.EmbeddingModel -Required)
-    $script:Settings.ContextTokens = Read-Number 'Chat context tokens (16384 is a conservative starting point for this GPU)' $script:Settings.ContextTokens 4096 32768
-    $script:Settings.TimeoutSeconds = Read-Number 'Inference timeout in seconds' $script:Settings.TimeoutSeconds 60 1800
-    Save-Settings
-}
 function Initialize-Config([string]$Source) {
-    if (-not (Test-Path -LiteralPath $script:ConfigFile)) { Invoke-Native $script:Binary @('config', 'generate', '-o', $script:ConfigFile) }
+    $fresh = -not (Test-Path -LiteralPath $script:ConfigFile)
+    if ($fresh) { Invoke-Native $script:Binary @('config', 'generate', '-o', $script:ConfigFile) }
     Update-ConfigValue '' 'database_path' (Join-Path $script:Root 'data\get-hired.db')
     Update-ConfigValue '' 'data_dir' (Join-Path $script:Root 'data')
-    Update-ConfigValue '' 'profile_path' $script:CandidateFile
-    Update-ConfigValue 'apply' 'enabled' ([bool]$script:Settings.BrowserEnabled)
-    Update-ConfigValue 'apply' 'headless' $true
+    if ($fresh) { Update-ConfigValue '' 'profile_path' $script:CandidateFile }
+    if ($fresh) { Update-ConfigValue 'apply' 'enabled' ([bool]$script:Settings.BrowserEnabled); Update-ConfigValue 'apply' 'headless' $true }
     Update-ConfigValue 'apply' 'sidecar_script' (Join-Path $Source 'sidecar\playwright\index.mjs')
     Update-ConfigValue 'apply' 'screenshots_dir' (Join-Path $script:Root 'data\screenshots')
-    Apply-Models
-}
-function Read-Candidate {
-    if (Test-Path -LiteralPath $script:CandidateFile) {
-        Write-Host "Existing profile: $script:CandidateFile"
-        if (-not (Read-Yes 'Replace your profile with the guided profile form?')) { return }
+    if ($fresh) {
+        Apply-Models
+        # Select real base tags; the shared native wizard prepares context aliases and pulls missing models.
+        Update-ConfigValue 'scoring_llm' 'model' $script:Settings.ScoringModel
+        Update-ConfigValue 'drafting_llm' 'model' $script:Settings.DraftingModel
     }
-    $candidate = [pscustomobject]@{
-        name = (Read-Answer 'Your full name' '' -Required)
-        email = (Read-Answer 'Your email' '' -Required)
-        phone = (Read-Answer 'Phone (optional)')
-        location = (Read-Answer 'Location / country')
-        headline = (Read-Answer 'Professional headline')
-        summary = (Read-Answer 'Short summary of your experience')
-        github = (Read-Answer 'GitHub username or profile URL (optional)')
-        linkedin = (Read-Answer 'LinkedIn profile URL (optional)')
-        twitter = (Read-Answer 'X/Twitter profile URL (optional)')
-        website = (Read-Answer 'Portfolio URL (optional)')
-        resume_path = $null; skills = (Read-List 'Skills'); experiences = @(); projects = @(); education = @()
-        preferences = [pscustomobject]@{
-            roles = (Read-List 'Target job titles'); locations = (Read-List 'Target locations')
-            remote_only = (Read-Yes 'Remote-only jobs?'); interests = (Read-List 'Industries / interests')
-            preferred_stages = (Read-List 'Preferred company stages (optional)')
-            excluded_companies = (Read-List 'Excluded companies (optional)')
-        }
-    }
-    if ($candidate.email -notmatch '^[^\s@]+@[^\s@]+\.[^\s@]+$') { throw 'Please use a valid email address. Re-run profile setup to correct it.' }
-    $resume = Read-Answer 'Resume PDF/DOCX upload path (optional; leave blank if none)'
-    if ($resume) {
-        if (-not (Test-Path -LiteralPath $resume -PathType Leaf)) { throw "Resume file does not exist: $resume" }
-        $candidate.resume_path = [IO.Path]::GetFullPath($resume)
-    }
-    while (Read-Yes 'Add a work experience?') {
-        $candidate.experiences += [pscustomobject]@{
-            title = (Read-Answer 'Role title' '' -Required); company = (Read-Answer 'Company' '' -Required)
-            start_date = (Read-Answer 'Start date (YYYY-MM)'); end_date = (Read-Answer 'End date (blank if current)')
-            description = (Read-Answer 'What did you do?'); highlights = (Read-List 'Achievements / measurable results')
-        }
-    }
-    while (Read-Yes 'Add a project?') {
-        $candidate.projects += [pscustomobject]@{
-            name = (Read-Answer 'Project name' '' -Required); description = (Read-Answer 'What does it do?')
-            url = (Read-Answer 'Demo / project URL'); repo = (Read-Answer 'Repository URL')
-            tech_stack = (Read-List 'Technologies'); highlights = (Read-List 'Your contributions / measured results')
-        }
-    }
-    while (Read-Yes 'Add an education entry?') {
-        $candidate.education += [pscustomobject]@{
-            institution = (Read-Answer 'Institution' '' -Required); degree = (Read-Answer 'Degree' '' -Required)
-            field = (Read-Answer 'Field of study' '' -Required); start_date = (Read-Answer 'Start date')
-            end_date = (Read-Answer 'End date'); gpa = $null
-        }
-    }
-    Write-AtomicText $script:CandidateFile ($candidate | ConvertTo-Json -Depth 20)
-}
-function Read-AgentPreferences {
-    foreach ($source in @('greenhouse', 'lever', 'ashby', 'workable')) {
-        $key = @{ greenhouse = 'greenhouse_boards'; lever = 'lever_companies'; ashby = 'ashby_boards'; workable = 'workable_accounts' }[$source]
-        $values = Read-List ($source + ' company/board slugs (optional)')
-        Update-ConfigValue 'sources' $key $values
-    }
-    Update-ConfigValue 'sources' 'rss_feeds' (Read-List 'RSS/Atom job-feed URLs (optional)')
-    Update-ConfigValue 'sources' 'keywords' (Read-List 'Discovery keywords (optional; blank searches all)')
-    Update-ConfigValue 'sources' 'yc_enabled' (Read-Yes 'Include YC company directory?' $true)
-    Update-ConfigValue 'sources' 'hn_enabled' (Read-Yes 'Include Hacker News hiring posts?' $true)
-    Update-ConfigValue 'sources' 'remotive_enabled' (Read-Yes 'Include Remotive remote listings?' $true)
-    Update-ConfigValue 'schedule' 'max_per_source' (Read-Number 'Jobs per source/pass' 15 1 100)
-    $hours = Read-Number 'Search every how many hours? (UTC schedule)' 6 1 23
-    Update-ConfigValue 'schedule' 'discover_cron' ("0 0 */$hours * * *")
-    Update-ConfigValue 'safety' 'daily_email_cap' (Read-Number 'Daily email cap' 10 0 100)
-    Update-ConfigValue 'safety' 'daily_application_cap' (Read-Number 'Daily application cap' 10 0 100)
-    Update-ConfigValue 'safety' 'max_followups' (Read-Number 'Maximum follow-ups per contact' 2 0 5)
-    $threshold = Read-Number 'Minimum matching score, as a percentage' 70 0 100
-    Update-ConfigValue 'safety' 'min_score_threshold' ($threshold / 100.0)
-    Update-ConfigValue 'monitoring' 'learning_enabled' (Read-Yes 'Learn from your choices and draft edits?' $true)
-    $user = Read-Answer 'GitHub username to monitor (optional)'
-    Update-ConfigValue 'monitoring' 'github_enabled' ([bool]$user)
-    if ($user) {
-        Update-ConfigValue 'monitoring' 'github_username' $user
-        Update-ConfigValue 'monitoring' 'github_content_enabled' $true
-        Update-ConfigValue 'monitoring' 'github_history_enabled' $true
-        Update-ConfigValue 'monitoring' 'github_private_enabled' (Read-Yes 'Explicitly include private GitHub activity authorized by your token?')
-    }
-    Update-ConfigValue 'monitoring' 'resume_paths' @($script:CandidateFile)
 }
 function Read-Secrets {
     $values = @{}
@@ -484,63 +388,47 @@ function Save-Secrets($Values) {
     $secure = ConvertTo-SecureString -String $json -AsPlainText -Force
     Write-AtomicText $script:SecretFile (ConvertFrom-SecureString -SecureString $secure)
 }
-function Ask-Secret([string]$Label) {
-    $secure = Read-Host $Label -AsSecureString
-    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-    try { $value = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
-    if (-not $value.Trim()) { throw 'A credential value is required when configuring an integration.' }
-    return $value
+function Clear-ManagedEnvironment {
+    # The single-file installation is configured by its native settings, without stale launcher overrides.
+    Get-ChildItem Env: | Where-Object { $_.Name -like 'GET_HIRED__*' } | ForEach-Object {
+        [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process')
+    }
+}
+function Migrate-LegacySecrets {
+    if ($script:Settings.NativeSetup) { return }
+    $secrets = Read-Secrets
+    foreach ($section in @('TELEGRAM', 'GMAIL')) {
+        foreach ($key in @($secrets.Keys)) {
+            $prefix = 'GET_HIRED__' + $section + '__'
+            if ($key.StartsWith($prefix)) {
+                $name = $key.Substring($prefix.Length).ToLowerInvariant()
+                Update-ConfigValue $section.ToLowerInvariant() $name ([string]$secrets[$key])
+                $secrets.Remove($key)
+            }
+        }
+    }
+    # Migrated integration credentials use the common protected native configuration.
+    # Remove the old copy so unlink/relink cannot resurrect stale credentials.
+    if (Test-Path -LiteralPath $script:SecretFile) { Save-Secrets $secrets }
+    $script:Settings.NativeSetup = $true
+    Save-Settings
 }
 function Load-SecretEnvironment {
     $secrets = Read-Secrets
-    foreach ($key in $secrets.Keys) { [Environment]::SetEnvironmentVariable($key, $secrets[$key], 'Process') }
+    if ($secrets.ContainsKey('GITHUB_TOKEN')) { $env:GITHUB_TOKEN = $secrets['GITHUB_TOKEN'] }
 }
-function Configure-Integrations {
-    $secrets = Read-Secrets
-    if (Read-Yes 'Configure Telegram approval notifications?') {
-        $secrets['GET_HIRED__TELEGRAM__BOT_TOKEN'] = Ask-Secret 'Telegram bot token (input hidden)'
-        $chat = Read-Answer 'Telegram chat ID (numeric, may be negative)' '' -Required
-        $number = 0L
-        if (-not [long]::TryParse($chat, [ref]$number)) { throw 'Telegram chat ID must be an integer.' }
-        Update-ConfigValue 'telegram' 'enabled' $true
-        Update-ConfigValue 'telegram' 'chat_id' $number
-    }
-    if (Read-Yes 'Set or replace a GitHub read token?') { $secrets['GITHUB_TOKEN'] = Ask-Secret 'GitHub token (input hidden)' }
-    if (Read-Yes 'Configure Gmail OAuth sending and reply tracking?') {
-        $secrets['GET_HIRED__GMAIL__CLIENT_ID'] = Read-Answer 'Google Desktop OAuth client ID' '' -Required
-        $secrets['GET_HIRED__GMAIL__CLIENT_SECRET'] = Ask-Secret 'Google OAuth client secret (input hidden)'
-        $secrets['GET_HIRED__GMAIL__SENDER_EMAIL'] = Read-Answer 'Gmail sender address' '' -Required
-        Update-ConfigValue 'gmail' 'enabled' $true
-        Save-Secrets $secrets
-        Load-SecretEnvironment
-        Write-Host 'Opening the Gmail authorization flow. Complete consent in your browser.' -ForegroundColor Cyan
-        try {
-            Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'gmail', 'auth')
-        } finally {
-            # The CLI temporarily writes resolved OAuth settings; move them into DPAPI storage.
-            $text = [IO.File]::ReadAllText($script:ConfigFile)
-            $section = [regex]::Match($text, '(?ms)^\[gmail\]\r?\n(?<body>.*?)(?=^\[|\z)')
-            foreach ($key in @('client_id', 'client_secret', 'sender_email', 'refresh_token')) {
-                $match = [regex]::Match($section.Groups['body'].Value, '(?m)^' + $key + '\s*=\s*("(?:[^"\\]|\\.)*")\s*$')
-                if ($match.Success) { $secrets['GET_HIRED__GMAIL__' + $key.ToUpperInvariant()] = [string]($match.Groups[1].Value | ConvertFrom-Json) }
-            }
-            Save-Secrets $secrets
-            # Prevent plaintext credentials remaining in the config between launches.
-            $text = [regex]::Replace($text, '(?m)^(?:client_secret|refresh_token|bot_token)\s*=.*\r?\n?', '')
-            Write-AtomicText $script:ConfigFile $text
+function Start-ConfiguredOllama {
+    $json = & $script:Binary --config $script:ConfigFile settings show
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the configured model endpoints.' }
+    $config = ($json -join "`n") | ConvertFrom-Json
+    foreach ($role in @('scoring_llm', 'drafting_llm', 'embedding_llm')) {
+        $model = $config.$role
+        if ($model.provider -ne 'ollama') { continue }
+        $endpoint = if ($model.base_url) { [uri]$model.base_url } else { [uri]'http://127.0.0.1:11434/v1' }
+        if ($endpoint.Scheme -eq 'http' -and $endpoint.Host -in @('localhost', '127.0.0.1') -and $endpoint.Port -eq 11434) {
+            $null = Ensure-Ollama -NoInstall
+            return
         }
-    }
-    Save-Secrets $secrets
-    Load-SecretEnvironment
-}
-function Ingest-Candidate {
-    Load-SecretEnvironment
-    $hash = (Get-FileHash -LiteralPath $script:CandidateFile -Algorithm SHA256).Hash
-    if ($hash -ne $script:Settings.LastProfileHash) {
-        Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'profile', 'ingest', $script:CandidateFile)
-        $script:Settings.LastProfileHash = $hash
-        Save-Settings
     }
 }
 function Task-Name {
@@ -597,91 +485,59 @@ function Run-Background {
 }
 function Prepare-Runtime {
     Refresh-Path
+    Clear-ManagedEnvironment
     $env:GET_HIRED_CONFIG = $script:ConfigFile
-    $env:GET_HIRED__DATABASE_PATH = Join-Path $script:Root 'data\get-hired.db'
-    $env:GET_HIRED__DATA_DIR = Join-Path $script:Root 'data'
     $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $script:Root 'browsers'
-    Load-SecretEnvironment
-    Set-LocalModelEnvironment
     $source = Ensure-AgentBinary
+    if ($Mode -eq 'background' -and -not (Test-Path -LiteralPath $script:ConfigFile)) { throw 'Run interactive setup before background operation.' }
+    Initialize-Config $source
+    Migrate-LegacySecrets
+    Load-SecretEnvironment
+    # Models and profile are owned by native setup/slash commands, never rewritten on startup.
+    $enabled = & $script:Binary --config $script:ConfigFile settings get apply.enabled
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read browser settings.' }
+    $script:Settings.BrowserEnabled = (($enabled -join '').Trim() -eq 'true')
     Ensure-Browser $source
-    if (-not (Test-Path -LiteralPath $script:ConfigFile)) { Initialize-Config $source }
-    Prepare-Models
     return $source
 }
 function Run-Setup {
     Stop-Agent
-    Read-ModelSettings
-    $script:Settings.BrowserEnabled = Read-Yes 'Enable supported ATS browser preparation?' $true
+    $script:Settings.BrowserEnabled = Read-Yes 'Install support for browser applications?' $true
     Save-Settings
-    $source = Prepare-Runtime
-    Initialize-Config $source
-    Read-Candidate
-    Read-AgentPreferences
-    Configure-Integrations
-    Update-ConfigValue '' 'dry_run' $true
-    Update-ConfigValue 'safety' 'dry_run' $true
-    Ingest-Candidate
-    Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'doctor', '--probe-models')
+    $null = Prepare-Runtime
+    if (-not (Find-Executable @('ollama.exe')) -and (Read-Yes 'Install Ollama for local models? Skip if using an API provider.' $true)) { $null = Ensure-Ollama }
+    Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'setup')
     $script:Settings.SetupComplete = $true
     Save-Settings
-    Write-Host 'Setup complete. Dry-run is on; outgoing email and submissions still require human approval.' -ForegroundColor Green
-    if (Read-Yes 'Run in the background now and at future Windows sign-ins?' $true) { Enable-Startup }
-    else { Unregister-ScheduledTask -TaskName (Task-Name) -Confirm:$false -ErrorAction SilentlyContinue }
+    Write-Host 'Setup saved. Open the console and type /help for settings, models, Telegram and review commands.' -ForegroundColor Green
+    if (Read-Yes 'Run in the background now and at future Windows sign-ins?' $true) { Start-ConfiguredOllama; Enable-Startup }
 }
 function Show-Menu {
     while ($true) {
         Write-Host "`nget-hired | $script:SourceVersion" -ForegroundColor Cyan
-        Write-Host ('Scoring: ' + $script:Settings.ScoringModel + ' | Drafting: ' + $script:Settings.DraftingModel)
-        Write-Host '1 Start background agent / enable sign-in startup'
-        Write-Host '2 Run in this window (Ctrl+C stops)'
-        Write-Host '3 Change/pull Ollama models'
-        Write-Host '4 Edit profile (guided form or open JSON)'
-        Write-Host '5 Configure Gmail / Telegram / GitHub credentials'
-        Write-Host '6 Status / diagnostics'
-        Write-Host '7 Chat / review drafts and applications'
+        Write-Host '1 Open console (/settings, /model, /link telegram, /help)'
+        Write-Host '2 Start background agent / enable sign-in startup'
+        Write-Host '3 Run agent in this window (Ctrl+C stops)'
+        Write-Host '4 Guided settings and profile'
+        Write-Host '5 Choose/pull models'
+        Write-Host '6 Link Telegram'
+        Write-Host '7 Status and diagnostics'
         Write-Host '8 Open configuration and data folder'
-        Write-Host 'A Save a reusable application answer (authorization, sponsorship, salary, etc.)'
         Write-Host '9 Stop agent and disable sign-in startup'
-        Write-Host 'L Set live delivery or dry-run'
-        Write-Host 'S Run the complete setup wizard again'
+        Write-Host 'S Repeat complete setup'
         Write-Host '0 Exit (background agent keeps running)'
         $choice = (Read-Host 'Choose').Trim().ToUpperInvariant()
         switch ($choice) {
             '0' { return }
-            '1' { Stop-Agent; $null = Prepare-Runtime; Ingest-Candidate; Enable-Startup }
-            '2' { Stop-Agent; $null = Prepare-Runtime; Ingest-Candidate; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'serve', '--foreground') }
-            '3' {
-                Stop-Agent; Read-ModelSettings; $null = Prepare-Runtime; Apply-Models
-                $script:Settings.LastProfileHash = ''; Save-Settings; Ingest-Candidate
-                Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'doctor', '--probe-models')
-                if (Read-Yes 'Start/restart background agent with these models?' $true) { Enable-Startup }
-            }
-            '4' {
-                Stop-Agent
-                if (Read-Yes 'Use the guided profile form?' $true) { Read-Candidate }
-                else { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $script:CandidateFile + '"') -Wait }
-                $null = Prepare-Runtime; Ingest-Candidate
-                if (Read-Yes 'Restart background agent?' $true) { Enable-Startup }
-            }
-            '5' { Stop-Agent; $null = Prepare-Runtime; Configure-Integrations; if (Read-Yes 'Restart background agent?' $true) { Enable-Startup } }
-            '6' { $null = Prepare-Runtime; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'status'); Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'doctor', '--probe-models'); Invoke-Native (Find-Executable @('ollama.exe')) @('ps') }
-            '7' { $null = Prepare-Runtime; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'chat') }
-            'A' {
-                $null = Prepare-Runtime
-                $question = Read-Answer 'Question or matching phrase' '' -Required
-                $answer = Read-Answer 'Your factual answer' '' -Required
-                $arguments = @('--config', $script:ConfigFile, 'answers', 'add', $question, $answer)
-                if (Read-Yes 'Sensitive answer (e.g. work authorization, sponsorship, demographics)?' $true) { $arguments += '--sensitive' }
-                Invoke-Native $script:Binary $arguments
-            }
-            '8' { Start-Process explorer.exe $script:Root; Start-Process notepad.exe ('"' + $script:ConfigFile + '"') -Wait; Write-Host 'Restart the background task (option 1) after config changes.' }
+            '1' { Start-ConfiguredOllama; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'chat') }
+            '2' { Start-ConfiguredOllama; Enable-Startup }
+            '3' { Stop-Agent; Start-ConfiguredOllama; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'serve', '--foreground') }
+            '4' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'settings') }
+            '5' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'model') }
+            '6' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'link', 'telegram') }
+            '7' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'status'); Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'doctor') }
+            '8' { Start-Process explorer.exe $script:Root; Start-Process notepad.exe ('"' + $script:ConfigFile + '"') -Wait; Write-Host 'Valid settings reload automatically; changing storage paths requires a service restart.' }
             '9' { Stop-Agent; Unregister-ScheduledTask -TaskName (Task-Name) -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'Agent stopped; sign-in startup disabled.' }
-            'L' {
-                Stop-Agent; $live = Read-Yes 'Enable LIVE delivery? Each email/submission still needs human approval.'
-                Update-ConfigValue '' 'dry_run' (-not $live); Update-ConfigValue 'safety' 'dry_run' (-not $live)
-                if (Read-Yes 'Restart background agent?' $true) { Enable-Startup }
-            }
             'S' { Run-Setup }
             default { Write-Host 'Choose one of the displayed options.' -ForegroundColor Yellow }
         }
@@ -716,13 +572,16 @@ try {
     if ($Mode -eq 'background') {
         if (-not $script:Settings.SetupComplete) { throw 'Complete interactive setup before enabling the background agent.' }
         $null = Prepare-Runtime
-        Ingest-Candidate
+        Start-ConfiguredOllama
         Run-Background
     } elseif ($Mode -eq 'stop') { Stop-Agent }
     else {
         Write-Host 'First setup installs dependencies, downloads selected models, and builds the bundled app.' -ForegroundColor Cyan
         Write-Host 'Allow about 40 GB free space for models, compiler, browser and build cache. Keep an up-to-date NVIDIA driver.'
         if (-not $script:Settings.SetupComplete -or $Mode -eq 'setup') { Run-Setup }
+        $null = Prepare-Runtime
+        Start-ConfiguredOllama
+        Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'chat')
         Show-Menu
     }
 } catch {
