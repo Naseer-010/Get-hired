@@ -1,0 +1,196 @@
+# Interactive setup and daily use
+
+`get-hired` provides its own terminal interface. The Rust harness manages your profile, discovery, approvals, browser sessions and delivery state; it calls the model provider you select directly. You can use local Ollama models or a hosted model API.
+
+For installation and platform launchers, start with the [README](../README.md). For service operation, see [operations](operations.md) and the platform instructions linked there.
+
+## First startup
+
+After installing the prerequisites and binary:
+
+```sh
+get-hired setup
+get-hired chat
+```
+
+Use the same explicit configuration path for every command when maintaining a separate installation:
+
+```sh
+get-hired --config /absolute/path/config.toml setup
+get-hired --config /absolute/path/config.toml chat
+```
+
+`GET_HIRED_CONFIG` also selects that file. Setup saves each completed section; an interrupted wizard can be continued with `get-hired setup SECTION`. Press Enter to retain a displayed value, enter `-` to clear optional text or lists, or type `/cancel` at a normal prompt to stop. Closed input returns an error instead of repeatedly prompting.
+
+The full wizard covers:
+
+1. **Models.** Select Ollama, a hosted/API endpoint, or the offline demo. Choose drafting, scoring and embedding configurations.
+2. **Profile.** Create a factual profile with guided prompts, import a resume/profile, or retain your existing profile. Work experience, projects, education and career preferences can be entered separately.
+3. **Discovery sources.** Enable YC, HN and optional Remotive discovery, then add ATS board slugs, feeds and keywords.
+4. **Monitoring.** Select authorized GitHub activity and resume files to watch. Private repository observation is a separate opt-in requiring `GITHUB_TOKEN`.
+5. **Schedule.** Set discovery/preparation, reply checks and digest times using six-field, seconds-first cron expressions in UTC.
+6. **Safety.** Set dry-run mode, daily caps, matching threshold and follow-up limits. Human approval remains required for emails and application submissions.
+7. **Gmail.** Optionally configure a Google Desktop OAuth client through hidden secret entry and authorize in your browser.
+8. **Telegram.** Link an approval channel now or leave it for later.
+
+API keys and bot tokens use hidden terminal entry. Enter retains a saved key where the prompt says so. Provider environment variables are also supported; see [the configuration example](../config.example.toml).
+
+### Local models with Ollama
+
+The default local choices are `qwen2.5:14b-instruct` for drafting/scoring, `qwen3-embedding:0.6b` for embeddings, and a 16,384-token chat context. You can enter different installed or downloadable model tags during setup.
+
+Setup checks Ollama's model list, starts an installed local Ollama server if necessary, and streams download progress for missing models. If Ollama is not installed, follow the displayed installation guidance or use the platform launcher, then rerun:
+
+```sh
+get-hired setup models
+```
+
+Chat models receive a prepared Ollama alias with the selected context size. Aliases include the source model, role and context identity so a later drafting-model change can retain the previous scoring model. The base weights are reused. Embeddings use their own model tag.
+
+For a remote Ollama server, enter its endpoint during setup; that server must already be running. The harness and model server must both remain available while the agent is working.
+
+### Hosted and custom APIs
+
+The wizard supports `openai`, `openrouter`, `anthropic`, `gemini-native`, `gemini`, and `openai-compatible` providers. `gemini-native` uses Gemini's native API; `gemini` uses its OpenAI-compatible interface. A custom compatible provider requires its API endpoint and model ID.
+
+Scoring and drafting can share a provider/model or use separate configurations. Anthropic does not supply embeddings, so select another embedding provider. Choose the actual context capacity supported by your selected model. Imported unstructured resumes and subsequent model requests are processed by the configured provider.
+
+### Profiles and resume updates
+
+Guided setup stores the profile and evidence together in SQLite and exports a canonical `profile.json` in the configured data directory. Its absolute path is saved in `profile_path`. This gives launchers a stable profile destination while preserving the database as the current working state.
+
+Resume import accepts JSON, TOML, Markdown, text, PDF and DOCX. PDF requires `pdftotext` from Poppler; DOCX requires Python 3. Scanned PDFs need text extraction/OCR before import. JSON/TOML parse locally; unstructured text uses the drafting model.
+
+From chat:
+
+```text
+/resume /absolute/path/to/My Resume.pdf
+```
+
+Use the complete path; chat accepts spaces in it. Same-user resume updates preserve the profile ID and existing upload path when no new upload is provided. Existing preferences, rubric and safety policy are retained when the imported file omits them; structured JSON/TOML can explicitly provide those fields. Independent GitHub observations remain available.
+
+## Settings and models
+
+Open the section picker:
+
+```sh
+get-hired settings
+```
+
+The same controls are available from chat:
+
+| Chat command | Purpose |
+|---|---|
+| `/setup` | Run the full wizard |
+| `/setup models` | Configure providers, endpoints, model IDs and context |
+| `/setup profile` | Guided profile/import and career goals |
+| `/setup sources` | Discovery sources and filters |
+| `/setup schedule` | Scheduled work and digest times |
+| `/setup safety` | Dry-run, matching threshold and delivery caps |
+| `/setup gmail` | Gmail client credentials and browser OAuth consent |
+| `/setup monitoring` | Authorized GitHub/resume observers |
+| `/settings` | Choose a settings section |
+| `/settings get` | Show resolved settings with credentials redacted |
+| `/settings get drafting_llm` | Inspect a settings object |
+| `/settings get drafting_llm.max_tokens` | Inspect a single setting |
+| `/settings set safety.daily_email_cap 5` | Validate and save a typed setting |
+| `/model` or `/models` | Interactive model selection |
+| `/model drafting qwen2.5:14b-instruct` | Change the drafting model for its current provider |
+| `/model scoring qwen2.5:7b-instruct` | Change only the scoring model |
+| `/model embedding qwen3-embedding:0.6b` | Change the embedding model |
+
+`/model` changes a model within its configured provider; use `/setup models` to switch providers or endpoints. Missing Ollama models selected through `/model` are downloaded before the new selection is saved. A model name without a role in chat applies to drafting.
+
+Equivalent shell commands:
+
+```sh
+get-hired settings show
+get-hired settings get drafting_llm.context_window
+get-hired settings set safety.daily_email_cap 5
+get-hired settings set sources.keywords '["rust","backend"]'
+get-hired model drafting qwen2.5:14b-instruct
+```
+
+Boolean, number, list and object values use JSON syntax. Plain strings do not need JSON quoting. Use `null` to clear an optional field, and edit arrays as a whole. Chat commands avoid shell quoting:
+
+```text
+/settings set sources.keywords ["rust", "backend"]
+/settings set scoring_llm.api_key null
+```
+
+Settings changes are type-checked before saving. Unknown or invalid keys and unsupported model configurations return an error. Changes preserve unrelated fields and unknown TOML tables. Credential values remain redacted in settings output, while context and output token limits remain visible. Use hidden setup prompts or environment variables when entering secrets so they do not enter shell history.
+
+Database and data-directory moves are deliberately excluded from live settings edits: stop the agent, migrate its configuration and data together, then restart it against the new location.
+
+## Telegram linking
+
+Create a bot using [BotFather](https://t.me/BotFather), then run:
+
+```sh
+get-hired link telegram
+```
+
+Or use chat:
+
+```text
+/link telegram
+```
+
+Paste the BotFather token into the hidden prompt. Open the one-time private-chat link displayed by the agent and press **Start**. The confirmation must match that link and arrive within the pairing window. Successful confirmation saves the authorized chat and enables Telegram.
+
+For an explicitly selected existing chat or group:
+
+```sh
+get-hired link telegram --chat-id 123456789
+```
+
+```text
+/link telegram 123456789
+```
+
+Pairing temporarily disables this agent's Telegram polling to avoid competing `getUpdates` sessions. Failed or timed-out pairing leaves the integration disabled; rerun the command for a fresh link. If the bot has an existing webhook, remove that webhook in its other deployment before linking.
+
+Use `/links` to inspect connection status. To disconnect:
+
+```sh
+get-hired unlink telegram
+```
+
+```text
+/unlink telegram
+```
+
+Unlinking removes the saved token and chat binding locally. Revoke the token with BotFather separately if you also want to invalidate it at Telegram. Gmail can be configured and authorized interactively with `/setup gmail` (or `get-hired setup gmail`). The existing `get-hired gmail setup` and `get-hired gmail auth` commands remain available.
+
+## Running and reviewing work
+
+A chat window provides advice and explicit commands. Keep `serve` running, or enable the platform's supervised service, for scheduled background work:
+
+```sh
+get-hired serve --foreground
+```
+
+A typical chat review session:
+
+```text
+/status
+/run --dry-run
+/drafts
+/drafts show DRAFT_ID
+/apply
+/apply show APPLICATION_ID
+```
+
+Plain conversation does not send messages or submit applications. Inspect the recipient, body/evidence or form/screenshot before using an explicit approval command. Dry-run approvals simulate delivery; turn dry-run off deliberately only after configuring and testing live integrations.
+
+`/pause` and `/continue` update the shared background-work pause setting. The running service observes those changes, and the pause preference survives service restarts. In chat, `/resume PATH` means **import a resume file**; use `/continue` to resume background work. Closing chat does not stop a separately running service.
+
+## Configuration reload
+
+Setup, settings, model and integration commands save to the configuration file selected for that chat or CLI invocation. Chat refreshes its configuration after those commands.
+
+A running `serve` watches its configuration file roughly once a second. It validates a changed configuration, stops the old polling/scheduled work, drains approved actions within its shutdown bound, and rebuilds the service using the new settings. Existing SQLite records and approval state remain available. Invalid updates keep the last working configuration; a database-path change requires a controlled stop and restart.
+
+Configuration precedence remains defaults, file, `GET_HIRED__SECTION__KEY` environment variables, then explicit CLI flags. An environment override can therefore mask a saved file value. An explicit `--dry-run` keeps the running process in dry-run even when a file update requests live mode. Changes to a service's startup environment require restarting that service.
+
+Use `get-hired doctor` to inspect setup and `get-hired doctor --probe-models` for model connectivity/structured-output checks. These diagnostics do not send outreach or submit applications.
