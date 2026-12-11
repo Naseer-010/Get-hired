@@ -110,6 +110,33 @@ pub async fn ingest_profile(
         if current.email.eq_ignore_ascii_case(&profile.email) {
             profile.id = current.id;
             profile.created_at = current.created_at;
+            if profile.resume_path.is_none() {
+                profile.resume_path = current.resume_path;
+            }
+            let explicit = match ext.as_str() {
+                "json" => serde_json::from_str::<serde_json::Value>(&content).ok(),
+                "toml" => toml::from_str::<toml::Value>(&content)
+                    .ok()
+                    .and_then(|v| serde_json::to_value(v).ok()),
+                _ => None,
+            };
+            if explicit
+                .as_ref()
+                .and_then(|v| v.get("preferences"))
+                .is_none()
+            {
+                profile.preferences = current.preferences;
+            }
+            if explicit.as_ref().and_then(|v| v.get("rubric")).is_none() {
+                profile.rubric = current.rubric;
+            }
+            if explicit
+                .as_ref()
+                .and_then(|v| v.get("safety_limits"))
+                .is_none()
+            {
+                profile.safety_limits = current.safety_limits;
+            }
         }
     }
     let evidence_count = profile.evidence_bank.entries.len();
@@ -422,5 +449,42 @@ with zipfile.ZipFile(sys.argv[1],'w') as z:
             "Ada & Rust\nBackend projects"
         );
         tokio::fs::remove_file(path).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod resume_policy_tests {
+    use super::*;
+    use get_hired_llm::faux::FauxProvider;
+    #[tokio::test]
+    async fn resume_updates_preserve_existing_user_preferences_safety_and_upload() {
+        let db = Database::in_memory().await.unwrap();
+        let mut original = UserProfile::new("Ada", "ada@example.com");
+        original.preferences.roles = vec!["Systems Engineer".into()];
+        original.safety_limits.daily_email_cap = 1;
+        original.rubric.required_skills = vec!["Rust".into()];
+        original.resume_path = Some("/existing/resume.pdf".into());
+        original.build_evidence_bank();
+        ProfileRepo::save_with_evidence(db.pool(), &original)
+            .await
+            .unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "get-hired-resume-policy-{}.md",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, "Ada, ada@example.com, Go developer").unwrap();
+        let faux = FauxProvider::new();
+        faux.queue_response(r#"{"name":"Ada","email":"ada@example.com","skills":["Go"]}"#);
+        let next = ingest_profile(path.to_str().unwrap(), &db, Some(&faux), None)
+            .await
+            .unwrap();
+        assert_eq!(next.id, original.id);
+        assert_eq!(next.resume_path, original.resume_path);
+        assert_eq!(next.preferences.roles, original.preferences.roles);
+        assert_eq!(next.safety_limits.daily_email_cap, 1);
+        assert_eq!(next.rubric.required_skills, vec!["Rust"]);
+        assert_eq!(next.skills, vec!["Go"]);
+        std::fs::remove_file(path).unwrap();
+        db.close().await;
     }
 }

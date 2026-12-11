@@ -3,10 +3,12 @@
 pub mod chat;
 pub mod config;
 pub mod doctor;
+pub mod link;
 pub mod monitoring;
 pub mod profile;
 pub mod runtime;
 pub mod service;
+pub mod settings;
 pub mod tui;
 
 use clap::{Parser, Subcommand};
@@ -38,6 +40,30 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Guided setup for profile, models, sources, schedule, safety and integrations.
+    Setup { section: Option<String> },
+    /// Inspect or edit persistent, type-checked settings.
+    Settings {
+        #[command(subcommand)]
+        action: Option<SettingsAction>,
+    },
+    /// Choose a model interactively, or set one for a role.
+    Model {
+        role: Option<String>,
+        model: Option<String>,
+    },
+    /// Link a notification integration (currently Telegram).
+    Link {
+        #[arg(default_value = "telegram")]
+        service: String,
+        #[arg(long)]
+        chat_id: Option<i64>,
+    },
+    /// Unlink a notification integration.
+    Unlink {
+        #[arg(default_value = "telegram")]
+        service: String,
+    },
     /// Poll configured GitHub and resume monitors once (no outbound actions).
     Monitor,
     /// Validate local setup; optionally probe real models using mock outbound actions.
@@ -143,6 +169,7 @@ pub enum Commands {
     },
 
     /// Launch interactive chat REPL (like opencode) with /slash commands and LLM prompting
+    #[command(alias = "console")]
     Chat {
         /// Use offline faux LLM provider (for safe testing without API keys)
         #[arg(long)]
@@ -198,6 +225,13 @@ pub enum Commands {
         #[arg(long)]
         kind: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SettingsAction {
+    Show,
+    Get { key: String },
+    Set { key: String, value: String },
 }
 
 #[derive(Subcommand, Debug)]

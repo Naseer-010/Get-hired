@@ -81,6 +81,60 @@ async fn main() -> Result<()> {
     let cfg_path = cli.config.as_deref();
 
     match cli.command {
+        Commands::Setup { section } => {
+            get_hired_cli::settings::setup(
+                &mut config,
+                &AppConfig::resolve_config_path(cfg_path),
+                section.as_deref(),
+            )
+            .await
+        }
+        Commands::Settings { action } => {
+            use get_hired_cli::SettingsAction;
+            let path = AppConfig::resolve_config_path(cfg_path);
+            match action {
+                None => get_hired_cli::settings::setup(&mut config, &path, Some("menu")).await?,
+                Some(SettingsAction::Show) => {
+                    println!("{}", get_hired_cli::settings::show(&config, None)?)
+                }
+                Some(SettingsAction::Get { key }) => {
+                    println!("{}", get_hired_cli::settings::show(&config, Some(&key))?)
+                }
+                Some(SettingsAction::Set { key, value }) => {
+                    get_hired_cli::settings::set(&mut config, &path, &key, &value).await?
+                }
+            }
+            Ok(())
+        }
+        Commands::Model { role, model } => {
+            get_hired_cli::settings::choose_model(
+                &mut config,
+                &AppConfig::resolve_config_path(cfg_path),
+                role.as_deref(),
+                model.as_deref(),
+            )
+            .await
+        }
+        Commands::Link { service, chat_id } => {
+            anyhow::ensure!(
+                service.eq_ignore_ascii_case("telegram"),
+                "Supported integration: telegram"
+            );
+            get_hired_cli::link::telegram(
+                &mut config,
+                &AppConfig::resolve_config_path(cfg_path),
+                chat_id,
+            )
+            .await
+        }
+        Commands::Unlink { service } => {
+            get_hired_cli::link::unlink(
+                &mut config,
+                &AppConfig::resolve_config_path(cfg_path),
+                &service,
+            )
+            .await
+        }
         Commands::Doctor { probe_models } => {
             get_hired_cli::doctor::check(&config, probe_models).await
         }
@@ -205,7 +259,9 @@ async fn main() -> Result<()> {
         Commands::Init { path } => cmd_init(&path, cfg_path, &config).await,
         Commands::Profile { action } => cmd_profile(action, &config).await,
         Commands::Sources { action } => cmd_sources(action, cfg_path, &mut config).await,
-        Commands::Serve { foreground, faux } => cmd_serve(foreground, faux, &config).await,
+        Commands::Serve { foreground, faux } => {
+            cmd_serve(foreground, faux, &config, cfg_path, cli.dry_run).await
+        }
         Commands::Run {
             stages,
             limit,
@@ -219,7 +275,7 @@ async fn main() -> Result<()> {
         Commands::Gmail { action } => cmd_gmail(action, cfg_path, &mut config).await,
         Commands::Status => cmd_status(&config).await,
         Commands::Tui { faux } => cmd_tui(faux, &config).await,
-        Commands::Chat { faux } => chat::run_chat(config.clone(), faux).await,
+        Commands::Chat { faux } => chat::run_chat_with_path(config.clone(), faux, cfg_path).await,
         Commands::Llm { action } => cmd_llm(action, cfg_path, &mut config).await,
         Commands::Telegram { action } => cmd_telegram(action, cfg_path, &mut config).await,
         Commands::Mcp { action } => cmd_mcp(action, cfg_path, &mut config).await,
@@ -555,113 +611,152 @@ fn source_vec_mut<'a>(
 }
 
 /// Start the long-running agent server (scheduler + Telegram bot + pipeline).
-async fn cmd_serve(foreground: bool, faux: bool, config: &AppConfig) -> Result<()> {
-    let _service_lock = get_hired_cli::service::ServiceLock::acquire(&config.database_path)?;
+async fn cmd_serve(
+    foreground: bool,
+    faux: bool,
+    initial: &AppConfig,
+    config_path: Option<&str>,
+    force_dry_run: bool,
+) -> Result<()> {
+    let _service_lock = get_hired_cli::service::ServiceLock::acquire(&initial.database_path)?;
     if !foreground {
-        println!("Running in foreground. Use deploy/install-service.sh for supervised background operation.");
-        println!("Press Ctrl+C to stop.");
+        println!("Running in foreground. Launchers can enable supervised background startup.");
     }
+    let path = AppConfig::resolve_config_path(config_path);
+    let mut config = initial.clone();
+    loop {
+        let db = Database::new(&config.database_path).await?;
+        anyhow::ensure!(
+            ProfileRepo::load(db.pool()).await?.is_some(),
+            "Ingest a profile before starting serve"
+        );
+        let (pipeline, tg_opt) = runtime::build_pipeline(&config, &db, faux, None).await?;
 
-    let db = Database::new(&config.database_path).await?;
-    anyhow::ensure!(
-        ProfileRepo::load(db.pool()).await?.is_some(),
-        "Ingest a profile before starting serve"
-    );
-    let (pipeline, tg_opt) = runtime::build_pipeline(config, &db, faux, None).await?;
-
-    println!("Starting get-hired agent server...");
-    println!("   Database:       {}", config.database_path);
-    println!("   Dry-run:        {}", config.dry_run);
-    println!("   Faux mode:      {}", faux);
-    println!("   Discover cron:  {}", config.schedule.discover_cron);
-    println!("   Track cron:     {}", config.schedule.track_cron);
-    println!("   Digest cron:    {}", config.schedule.digest_cron);
-    println!(
-        "   Telegram:       {}",
-        if tg_opt.is_some() {
-            "connected (polling)"
-        } else {
-            "disabled"
-        }
-    );
-    println!(
-        "   Gmail OAuth2:   {}",
-        if config.gmail.enabled && config.gmail.refresh_token.is_some() {
-            "configured"
-        } else {
-            "dry-run/unconfigured"
-        }
-    );
-
-    let monitor_task = if !faux
-        && (config.monitoring.github_enabled || !config.monitoring.resume_paths.is_empty())
-    {
-        Some(get_hired_cli::monitoring::spawn(config.clone(), db.clone()))
-    } else {
-        None
-    };
-    let mut sched = start_scheduler(pipeline.clone(), &config.schedule).await?;
-
-    let mut tg_poll_handle = None;
-    let mut inbound_task = None;
-    if let Some(tg) = tg_opt {
-        tg_poll_handle = Some(tg.spawn_polling());
-        let mut events = tg.events();
-        let p_clone = pipeline.clone();
-        inbound_task = Some(tokio::spawn(async move {
-            while let Some(ev) = events.next().await {
-                p_clone.handle_inbound(ev).await;
+        println!("Starting get-hired agent server...");
+        println!("   Database:       {}", config.database_path);
+        println!("   Dry-run:        {}", config.dry_run);
+        println!("   Faux mode:      {}", faux);
+        println!("   Discover cron:  {}", config.schedule.discover_cron);
+        println!("   Track cron:     {}", config.schedule.track_cron);
+        println!("   Digest cron:    {}", config.schedule.digest_cron);
+        println!(
+            "   Telegram:       {}",
+            if tg_opt.is_some() {
+                "connected (polling)"
+            } else {
+                "disabled"
             }
-        }));
-    }
+        );
+        println!(
+            "   Gmail OAuth2:   {}",
+            if config.gmail.enabled && config.gmail.refresh_token.is_some() {
+                "configured"
+            } else {
+                "dry-run/unconfigured"
+            }
+        );
 
-    let startup_pipeline = pipeline.clone();
-    let startup_limit = config.schedule.max_per_source;
-    let startup_task = tokio::spawn(async move {
-        let options = RunOptions {
-            run_draft: true,
-            run_apply: true,
-            run_track: true,
-            send_digest: false,
-            limit: startup_limit,
-            ..Default::default()
+        let monitor_task = if !faux
+            && (config.monitoring.github_enabled || !config.monitoring.resume_paths.is_empty())
+        {
+            Some(get_hired_cli::monitoring::spawn(config.clone(), db.clone()))
+        } else {
+            None
         };
-        match startup_pipeline.run_once(&options).await {
-            Ok(report) => {
-                info!(errors = ?report.errors, "Startup recovery/discovery pass completed")
+        let mut sched = start_scheduler(pipeline.clone(), &config.schedule).await?;
+
+        let mut tg_poll_handle = None;
+        let mut inbound_task = None;
+        if let Some(tg) = tg_opt {
+            tg_poll_handle = Some(tg.spawn_polling());
+            let mut events = tg.events();
+            let p_clone = pipeline.clone();
+            inbound_task = Some(tokio::spawn(async move {
+                while let Some(ev) = events.next().await {
+                    p_clone.handle_inbound(ev).await;
+                }
+            }));
+        }
+
+        let startup_pipeline = pipeline.clone();
+        let startup_limit = config.schedule.max_per_source;
+        let startup_task = tokio::spawn(async move {
+            let options = RunOptions {
+                run_draft: true,
+                run_apply: true,
+                run_track: true,
+                send_digest: false,
+                limit: startup_limit,
+                ..Default::default()
+            };
+            match startup_pipeline.run_once(&options).await {
+                Ok(report) => {
+                    info!(errors = ?report.errors, "Startup recovery/discovery pass completed")
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Startup recovery pass failed; scheduler will retry")
+                }
             }
-            Err(error) => {
-                tracing::error!(%error, "Startup recovery pass failed; scheduler will retry")
+        });
+        println!("\nAgent server running. Press Ctrl+C to stop.\n");
+
+        let pause_task = get_hired_cli::service::watch_pause(pipeline.clone());
+        let mut monitor_task = monitor_task;
+        enum EpochExit {
+            Stop,
+            Reload(Box<AppConfig>),
+            Worker(String),
+        }
+        let reason = tokio::select! {
+            result = get_hired_cli::service::shutdown_signal() => { result?; EpochExit::Stop },
+            next = get_hired_cli::service::wait_for_configuration(path.clone(), &config, force_dry_run) => EpochExit::Reload(Box::new(next)),
+            result = async { if let Some(handle) = &mut monitor_task { handle.await } else { futures::future::pending().await } } => EpochExit::Worker(format!("Profile monitor stopped unexpectedly: {result:?}")),
+            result = async { if let Some(handle) = &mut tg_poll_handle { handle.await } else { futures::future::pending().await } } => EpochExit::Worker(format!("Telegram polling stopped unexpectedly: {result:?}")),
+            result = async { if let Some(handle) = &mut inbound_task { handle.await } else { futures::future::pending().await } } => EpochExit::Worker(format!("Telegram command worker stopped unexpectedly: {result:?}")),
+        };
+        // Stop polling first so /link can pair without racing the old getUpdates request.
+        pause_task.abort();
+        if let Some(handle) = tg_poll_handle.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        if let Some(handle) = monitor_task.take() {
+            handle.abort();
+        }
+        let _ = sched.shutdown().await;
+        info!("Draining approved actions before stopping or rebuilding the service");
+        if tokio::time::timeout(std::time::Duration::from_secs(60), pipeline.quiesce())
+            .await
+            .is_err()
+        {
+            tracing::warn!("Shutdown drain timed out; durable delivery intents require reconciliation if an action was interrupted");
+        }
+        startup_task.abort();
+        if let Some(handle) = inbound_task.take() {
+            handle.abort();
+        }
+        match reason {
+            EpochExit::Reload(next) => {
+                if serde_json::to_value(&next.telegram)? != serde_json::to_value(&config.telegram)?
+                {
+                    get_hired_store::repos::LearningRepo::reset_notification_markers(db.pool())
+                        .await?;
+                }
+                db.close().await;
+                config = *next;
+                println!("Settings reloaded; continuing with the updated configuration.");
+            }
+            EpochExit::Stop => {
+                db.close().await;
+                println!("Agent server stopped.");
+                return Ok(());
+            }
+            EpochExit::Worker(error) => {
+                db.close().await;
+                anyhow::bail!(error);
             }
         }
-    });
-    println!("\nAgent server running. Press Ctrl+C to stop.\n");
-    let mut monitor_task = monitor_task;
-    let background_error = tokio::select! {
-        result = get_hired_cli::service::shutdown_signal() => { result?; None },
-        result = async { if let Some(handle) = &mut monitor_task { handle.await } else { futures::future::pending().await } } => Some(format!("Profile monitor stopped unexpectedly: {result:?}")),
-        result = async { if let Some(handle) = &mut tg_poll_handle { handle.await } else { futures::future::pending().await } } => Some(format!("Telegram polling stopped unexpectedly: {result:?}")),
-        result = async { if let Some(handle) = &mut inbound_task { handle.await } else { futures::future::pending().await } } => Some(format!("Telegram command worker stopped unexpectedly: {result:?}")),
-    };
-
-    println!("\nShutting down agent server...");
-    if let Some(task) = monitor_task {
-        task.abort();
     }
-    let _ = sched.shutdown().await;
-    startup_task.abort();
-    if let Some(h) = tg_poll_handle {
-        h.abort();
-    }
-    if let Some(h) = inbound_task {
-        h.abort();
-    }
-    db.close().await;
-    println!("Agent server stopped.");
-    if let Some(error) = background_error {
-        anyhow::bail!(error);
-    }
-    Ok(())
 }
 
 /// Run the pipeline once.

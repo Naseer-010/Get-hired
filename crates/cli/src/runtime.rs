@@ -276,13 +276,7 @@ pub async fn build_pipeline(
         pipeline = pipeline.with_apply(driver, drafting_llm, &config.apply.screenshots_dir);
     }
 
-    if get_hired_store::repos::LearningRepo::state(db.pool(), "service:paused")
-        .await?
-        .as_deref()
-        == Some("true")
-    {
-        pipeline.set_paused(true).await;
-    }
+    pipeline.sync_pause_from_store().await?;
     Ok((
         Arc::new(
             pipeline

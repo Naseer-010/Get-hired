@@ -247,6 +247,7 @@ impl AppConfig {
 
     /// Reject invalid policy before a long-running service starts.
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.schedule.validate()?;
         anyhow::ensure!(
             (0.0..=1.0).contains(&self.safety.min_score_threshold),
             "safety.min_score_threshold must be between 0 and 1"
