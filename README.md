@@ -27,11 +27,35 @@ An opportunity can have both an outreach draft and an application. Each has its 
 
 External services define practical boundaries. GitHub exposes finite, permission-bound history; job boards change; scanned PDFs need OCR; some application forms require manual work; LinkedIn/X messages use an explicit manual handoff. A running process and available integrations are required for continuous operation. No software can guarantee permanent availability or eliminate future maintenance of third-party integrations.
 
-## Windows: single-file Ollama setup
+## Single-file installation: Windows and Linux
 
-Download [Get-Hired-Windows.cmd](Get-Hired-Windows.cmd) and double-click it. Its guided menu installs missing dependencies, builds the bundled application, pulls missing local Ollama models, collects your profile/configuration, and can run the agent at Windows sign-in. You can change models later with menu option **3**. No Git, Docker, or WSL is required.
+Download the file for your system. Each launcher contains the application source, installs prerequisites, builds get-hired, and opens its own guided terminal setup. Git and Docker are optional.
 
-For an RTX 4080 with 16 GB VRAM, the defaults are `qwen2.5:14b-instruct` for both chat roles and `qwen3-embedding:0.6b` for embeddings. See the [Windows guide](docs/windows.md) for requirements, optional accounts, model choices, and background operation.
+| System | File | Start |
+|---|---|---|
+| Windows 10/11 x64 | [Get-Hired-Windows.cmd](Get-Hired-Windows.cmd) | Double-click |
+| Debian/Ubuntu and Arch families | [Get-Hired-Linux.run](Get-Hired-Linux.run) | `chmod +x Get-Hired-Linux.run && ./Get-Hired-Linux.run` |
+
+Choose local Ollama, a hosted model API, or the offline demo. Setup collects your factual profile, model choices, discovery sources, monitoring, schedules and safety limits. It pulls selected missing Ollama models before use. For an RTX 4080 with 16 GB VRAM and 48 GB RAM, start with `qwen2.5:14b-instruct` for scoring/drafting and `qwen3-embedding:0.6b` for embeddings; `qwen2.5:7b-instruct` is a smaller chat option.
+
+After setup, use the console to change configuration and connect your phone:
+
+```text
+/settings
+/setup profile
+/setup models
+/model drafting qwen2.5:7b-instruct
+/settings set safety.daily_email_cap 5
+/setup gmail
+/link telegram
+/links
+/status
+/help
+```
+
+For Telegram, create a bot with BotFather, enter its token at the hidden prompt, then open the one-time pairing link and press Start. Enable the launcher's background service to receive digests and approval cards when the console is closed. Windows uses a sign-in Scheduled Task; Linux uses a systemd user service, with foreground fallback. Keep the machine awake and connected.
+
+See the [Windows guide](docs/windows.md), [Linux guide](docs/linux.md) and [interactive CLI guide](docs/interactive-cli.md) for installation, every setup option, credentials, model changes, service controls and troubleshooting. This is get-hired's own interface and model harness.
 
 ## Quick start
 
@@ -239,10 +263,12 @@ get-hired gmail test
 
 The refresh token is saved in your configuration. Protect that file. If your OAuth consent screen is in testing mode or organization policy restricts access, manage token lifetime and permitted users in Google Cloud.
 
-For Telegram, create a bot with `@BotFather`, start a conversation with it, and obtain your chat ID:
+For Telegram, create a bot with `@BotFather` and use verified interactive pairing:
 
 ```bash
-get-hired telegram setup BOT_TOKEN --chat-id YOUR_CHAT_ID
+get-hired link telegram
+# Enter the hidden bot token, open the one-time link and press Start.
+# An existing known chat can also be selected with --chat-id ID.
 get-hired telegram test --send-sample
 ```
 
@@ -333,6 +359,9 @@ Use `get-hired COMMAND --help` for exact flags. IDs are shown by list commands; 
 | `monitor` / `suggestions` | Poll authorized profile sources once / inspect suggestions. |
 | `feedback [opportunity-id choice] [--reset]` | Inspect, record, or clear matching signals. |
 | `run [--stages discover,score,research,draft,apply,track,digest] [--faux]` | Execute a bounded pass. |
+| `setup [section]` / `settings [show/get/set]` | Guided onboarding and persistent typed settings. |
+| `model [role] [model]` | Change a model; pull missing Ollama weights. |
+| `link telegram [--chat-id ID]` / `unlink telegram` | Pair or disconnect mobile approval notifications. |
 | `serve --foreground [--faux]` | Run scheduler and observers continuously. |
 | `drafts list/show/edit/approve/skip/handoff/complete` | Review and deliver outreach. |
 | `apply list/show/prepare/approve/skip/complete` | Inspect, refresh, or complete application work. |
@@ -348,7 +377,7 @@ Use `get-hired COMMAND --help` for exact flags. IDs are shown by list commands; 
 | `chat [--faux]` / `tui [--faux]` | Interactive advice/setup and terminal review. |
 | `plugins` / `mcp add/list/test/remove/serve` | Inspect extensions and configure research tools. |
 
-Chat provides `/profile setup`, `/resume`, `/github`, `/projects`, `/sources`, `/run`, `/drafts`, `/apply`, `/evidence`, `/status`, and `/help`. Free-text chat supplies advice from the configured model; slash commands perform the supported operations. Use the approval commands or Telegram cards for external actions.
+Chat provides `/setup`, `/settings`, `/model`, `/link telegram`, `/links`, `/pause`, `/continue`, `/profile setup`, `/resume`, `/github`, `/projects`, `/sources`, `/run`, `/drafts`, `/apply`, `/evidence`, `/status`, and `/help`. Free-text chat supplies advice from the configured model; slash commands perform the supported operations. Use the approval commands or Telegram cards for external actions.
 
 ## Configuration reference
 
@@ -359,7 +388,7 @@ export GET_HIRED__DRAFTING_LLM__API_KEY='YOUR_KEY'
 export GET_HIRED__MONITORING__GITHUB_ENABLED=true
 ```
 
-Configuration is loaded when a process starts. After changing providers, sources, schedules, monitoring, or dry-run settings, restart `serve` or run `systemctl --user restart get-hired`. Individual CLI commands reload configuration on each invocation.
+A running `serve` validates configuration-file changes roughly once a second, drains approved actions and rebuilds its workers with the new settings. Invalid changes retain the last working configuration. Database-path and startup-environment changes require a controlled service restart. Individual CLI commands load settings on each invocation. See [interactive configuration](docs/interactive-cli.md#configuration-reload).
 
 Paths inside TOML are literal: use absolute paths; `~` and shell variables are not expanded there. Default storage follows `XDG_DATA_HOME` or `~/.local/share/get-hired`. See [config.example.toml](config.example.toml) for every setting. Runtime safety limits and scoring rubric come from configuration; personal preferences and evidence come from the ingested profile.
 

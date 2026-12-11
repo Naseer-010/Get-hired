@@ -113,6 +113,42 @@ try {
     $config = [IO.File]::ReadAllText($script:ConfigFile)
     Assert-True ($config.Contains('model = "get-hired-drafting:latest"')) 'model changes persist in TOML'
     Assert-True ($config.Contains('enabled = false')) 'model changes preserve Telegram configuration'
+    # Native configuration is authoritative; upgrading an old launcher migrates credentials once.
+    $env:GET_HIRED__DRAFTING_LLM__MODEL = 'stale-launcher-model'
+    $env:GET_HIRED__TELEGRAM__BOT_TOKEN = 'stale-environment-token'
+    Clear-ManagedEnvironment
+    Assert-True (-not $env:GET_HIRED__DRAFTING_LLM__MODEL -and -not $env:GET_HIRED__TELEGRAM__BOT_TOKEN) 'native settings are not masked by legacy process overrides'
+    $script:MigrationSecrets = @{ GET_HIRED__TELEGRAM__BOT_TOKEN = 'legacy-token'; GET_HIRED__GMAIL__REFRESH_TOKEN = 'legacy-refresh'; GITHUB_TOKEN = 'github-fixture' }
+    $originalReadSecrets = (Get-Item Function:Read-Secrets).ScriptBlock
+    $originalSaveSecrets = (Get-Item Function:Save-Secrets).ScriptBlock
+    function Read-Secrets { return $script:MigrationSecrets.Clone() }
+    function Save-Secrets($Values) { $script:MigrationSecrets = $Values.Clone() }
+    Write-AtomicText $script:SecretFile 'legacy encrypted fixture'
+    Migrate-LegacySecrets
+    $migrated = [IO.File]::ReadAllText($script:ConfigFile)
+    Assert-True ($migrated.Contains('legacy-token') -and $migrated.Contains('legacy-refresh')) 'legacy integration secrets migrate into protected native config'
+    Assert-True ($script:Settings.NativeSetup -and $script:MigrationSecrets.Count -eq 1) 'migration checkpoint removes stale integration secret copies'
+    Update-ConfigValue 'telegram' 'bot_token' 'new-native-token'
+    Migrate-LegacySecrets
+    Load-SecretEnvironment
+    Assert-True (([IO.File]::ReadAllText($script:ConfigFile)).Contains('new-native-token')) 'repeat startup does not resurrect unlinked or replaced Telegram credentials'
+    Assert-True (-not $env:GET_HIRED__TELEGRAM__BOT_TOKEN -and $env:GITHUB_TOKEN -eq 'github-fixture') 'only GitHub legacy token is loaded into environment'
+    Update-ConfigValue 'drafting_llm' 'provider' 'faux'
+    Update-ConfigValue 'drafting_llm' 'model' 'native-user-choice'
+    Initialize-Config $extracted
+    Assert-True (([IO.File]::ReadAllText($script:ConfigFile)).Contains('model = "native-user-choice"')) 'initialization preserves native model selection'
+    $script:Binary = 'Get-FakeNativeAgent'
+    function Get-FakeNativeAgent { $global:LASTEXITCODE = 0; return 'false' }
+    function Ensure-AgentBinary { return $extracted }
+    function Ensure-Browser { param($Source) }
+    function Refresh-Path { }
+    $before = $script:NativeCalls.Count
+    $null = Prepare-Runtime
+    Assert-True ($script:NativeCalls.Count -eq $before) 'startup never reingests stale profiles or pulls launcher models'
+    Assert-True (-not $env:GET_HIRED__DRAFTING_LLM__MODEL) 'startup honors configuration without pinning legacy model aliases'
+    Set-Item Function:Read-Secrets $originalReadSecrets
+    Set-Item Function:Save-Secrets $originalSaveSecrets
+    [IO.File]::Delete($script:SecretFile)
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $secret = @{ GITHUB_TOKEN = 'synthetic-unit-test-token' }
         Save-Secrets $secret

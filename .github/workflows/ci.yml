@@ -17,6 +17,17 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --locked --bin get-hired
       - run: python3 scripts/smoke.py
+      - run: python3 scripts/test_linux_launcher.py
+  launchers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/package_windows_launcher.py --check
+      - run: python3 scripts/package_linux_launcher.py --check
+      - run: python3 scripts/test_windows_bundle.py
+      - run: python3 scripts/test_linux_launcher.py
+      - run: bash -n deploy/linux/launcher.sh
+      - run: bash Get-Hired-Linux.run verify-bundle
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -51,6 +62,7 @@ jobs:
       - run: python scripts/package_windows_launcher.py --check
       - run: python scripts/test_windows_bundle.py
       - run: cargo build --locked --bin get-hired
+      - run: cargo test -p get-hired-cli --test interactive_settings --locked
       - name: Check Windows PowerShell 5.1 launcher
         shell: powershell
         run: .\scripts\test_windows_launcher.ps1 -AgentBinary "$PWD\target\debug\get-hired.exe"

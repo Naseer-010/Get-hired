@@ -2,7 +2,10 @@
 # Generate the current defaults: get-hired config generate -o config.toml
 # Use absolute paths in TOML; ~ and $VARIABLE are not expanded.
 # Layering: defaults < file < GET_HIRED__SECTION__KEY < explicit CLI flags.
-# Restart the running serve process after changing configuration.
+# The running serve process validates and reloads file changes automatically (about one second).
+# Invalid updates keep the last working settings. database_path changes require stopping/restarting.
+# Startup environment variables and an explicit --dry-run still override file settings.
+# Native setup/settings/model commands use the selected --config path; see docs/interactive-cli.md.
 # Secrets are deliberately omitted. Use provider environment variables or role-specific
 # variables such as GET_HIRED__DRAFTING_LLM__API_KEY. Protect any saved credentials.
 

@@ -23,7 +23,8 @@ def source_files(root: Path):
         yield root / 'sidecar' / 'playwright' / name
 
 
-def build(root: Path = ROOT) -> bytes:
+def source_archive(root: Path = ROOT) -> bytes:
+    """The shared source-only ZIP carried by every platform launcher."""
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in source_files(root):
@@ -32,7 +33,11 @@ def build(root: Path = ROOT) -> bytes:
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
             archive.writestr(info, path.read_bytes())
-    bundle = stream.getvalue()
+    return stream.getvalue()
+
+
+def build(root: Path = ROOT) -> bytes:
+    bundle = source_archive(root)
     digest = hashlib.sha256(bundle).hexdigest()
     version = 'bundle-' + digest[:12]
     bootstrap = (root / 'deploy/windows/bootstrap.cmd').read_text()

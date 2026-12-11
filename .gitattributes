@@ -1,2 +1,4 @@
 # Preserve the exact CRLF bytes of the single-file Windows download.
-Get-Hired-Windows.cmd -text
+Get-Hired-Windows.cmd -text whitespace=cr-at-eol
+Get-Hired-Linux.run -text
+deploy/linux/launcher.sh text eol=lf
