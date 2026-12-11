@@ -39,3 +39,7 @@ Thumbs.db
 *~
 .vscode/
 .idea/
+
+# Python packaging/test caches
+__pycache__/
+*.py[cod]

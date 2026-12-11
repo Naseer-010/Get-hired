@@ -1,0 +1,2 @@
+# Preserve the exact CRLF bytes of the single-file Windows download.
+Get-Hired-Windows.cmd -text

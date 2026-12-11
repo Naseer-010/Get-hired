@@ -38,3 +38,27 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build -t get-hired:ci .
       - run: python3 scripts/container_smoke.py --image get-hired:ci
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/playwright/package-lock.json
+      - run: python scripts/package_windows_launcher.py --check
+      - run: python scripts/test_windows_bundle.py
+      - run: cargo build --locked --bin get-hired
+      - name: Check Windows PowerShell 5.1 launcher
+        shell: powershell
+        run: .\scripts\test_windows_launcher.ps1 -AgentBinary "$PWD\target\debug\get-hired.exe"
+      - name: Check the real batch wrapper
+        shell: cmd
+        run: Get-Hired-Windows.cmd verify-bundle
+      - run: npm ci
+        working-directory: sidecar/playwright
+      - run: npx playwright install chromium
+        working-directory: sidecar/playwright
+      - run: node --test sidecar/playwright/session.test.mjs

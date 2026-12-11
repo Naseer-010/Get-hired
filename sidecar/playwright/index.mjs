@@ -30,8 +30,12 @@ function save(cmd, state) {
   const descriptor = fs.openSync(temp,'w',0o600);
   try {fs.writeFileSync(descriptor,JSON.stringify(state));fs.fsyncSync(descriptor);} finally {fs.closeSync(descriptor);}
   fs.renameSync(temp, file);
-  const directory = fs.openSync(path.dirname(file),'r');
-  try {fs.fsyncSync(directory);} finally {fs.closeSync(directory);}
+  // Node cannot open/fsync directory handles on Windows. The file is still
+  // flushed before the atomic rename; fsync the parent on platforms that support it.
+  if (process.platform !== 'win32') {
+    const directory = fs.openSync(path.dirname(file),'r');
+    try {fs.fsyncSync(directory);} finally {fs.closeSync(directory);}
+  }
 }
 async function detectCaptcha(p) {
   for (const sel of CAPTCHA_SELECTORS) {

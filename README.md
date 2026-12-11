@@ -27,6 +27,12 @@ An opportunity can have both an outreach draft and an application. Each has its 
 
 External services define practical boundaries. GitHub exposes finite, permission-bound history; job boards change; scanned PDFs need OCR; some application forms require manual work; LinkedIn/X messages use an explicit manual handoff. A running process and available integrations are required for continuous operation. No software can guarantee permanent availability or eliminate future maintenance of third-party integrations.
 
+## Windows: single-file Ollama setup
+
+Download [Get-Hired-Windows.cmd](Get-Hired-Windows.cmd) and double-click it. Its guided menu installs missing dependencies, builds the bundled application, pulls missing local Ollama models, collects your profile/configuration, and can run the agent at Windows sign-in. You can change models later with menu option **3**. No Git, Docker, or WSL is required.
+
+For an RTX 4080 with 16 GB VRAM, the defaults are `qwen2.5:14b-instruct` for both chat roles and `qwen3-embedding:0.6b` for embeddings. See the [Windows guide](docs/windows.md) for requirements, optional accounts, model choices, and background operation.
+
 ## Quick start
 
 This walkthrough uses deterministic offline models, sources, email, and browser adapters. It makes no network calls to discovery, inference, or delivery services.
