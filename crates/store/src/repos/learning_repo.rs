@@ -29,6 +29,13 @@ pub struct CareerSuggestion {
 }
 pub struct LearningRepo;
 impl LearningRepo {
+    /// Pending work must be reviewable by a newly linked notification recipient.
+    pub async fn reset_notification_markers(pool: &Pool<Sqlite>) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM monitor_state WHERE key LIKE 'review:%' OR key LIKE 'notified:%' OR key LIKE 'question:%' OR key LIKE 'captcha:%' OR key LIKE 'attention:%'")
+            .execute(pool).await?;
+        Ok(())
+    }
+
     pub async fn state(pool: &Pool<Sqlite>, key: &str) -> Result<Option<String>, StoreError> {
         Ok(
             sqlx::query_scalar("SELECT value FROM monitor_state WHERE key=?")
