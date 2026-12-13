@@ -577,7 +577,7 @@ pub async fn setup_with_prompt(
             _ => unreachable!(),
         }
     }
-    println!("\nSettings saved to {}", path.display());
+    println!("\nSetup saved to {}", path.display());
     Ok(())
 }
 

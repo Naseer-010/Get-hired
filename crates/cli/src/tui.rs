@@ -1658,7 +1658,7 @@ mod tests {
 
     #[test]
     fn document_scroll_stops_at_the_last_visible_page() {
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(24, 4)).unwrap();
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(24, 5)).unwrap();
         terminal
             .draw(|frame| {
                 let lines = (1..=8)

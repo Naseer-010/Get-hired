@@ -366,7 +366,7 @@ async fn cmd_init(
         profile_path.display()
     );
     println!("  5. Run pipeline:        get-hired run --faux --stages discover,score,research,draft,apply");
-    println!("  6. Open TUI dashboard:  get-hired tui");
+    println!("  6. Open career chat:    get-hired");
     println!("  7. Start agent server:  get-hired serve --foreground");
     println!("  8. Start MCP server:    get-hired mcp serve");
 
