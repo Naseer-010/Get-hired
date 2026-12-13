@@ -25,6 +25,7 @@ jobs:
       - run: python3 scripts/package_windows_launcher.py --check
       - run: python3 scripts/package_linux_launcher.py --check
       - run: python3 scripts/test_windows_bundle.py
+      - run: python3 scripts/test_native_packages.py
       - run: python3 scripts/test_linux_launcher.py
       - run: bash -n deploy/linux/launcher.sh
       - run: bash Get-Hired-Linux.run verify-bundle

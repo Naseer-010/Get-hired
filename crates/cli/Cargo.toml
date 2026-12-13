@@ -34,6 +34,8 @@ reqwest = { workspace = true }
 futures = { workspace = true }
 base64 = { workspace = true }
 notify = "8"
+quick-xml = "0.41"
+shlex = "2"
 
 fs2 = "0.4"
 

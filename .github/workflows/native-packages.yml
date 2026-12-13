@@ -1,0 +1,82 @@
+name: Build release packages
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            executable: get-hired
+            npm_platform: linux-x64
+            wheel_platform: linux_x86_64
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            executable: get-hired.exe
+            npm_platform: win32-x64
+            wheel_platform: win_amd64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cargo build --locked --release --bin get-hired
+      - run: python scripts/test_native_packages.py
+      - name: Package the standalone binary, npm tarball and wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          notices=()
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            notices=(
+              --wheel-notice /usr/share/doc/libssl3/copyright
+              --wheel-notice /usr/share/common-licenses/Apache-2.0
+            )
+          fi
+          python scripts/package_native.py --target ${{ matrix.target }} --binary target/release/${{ matrix.executable }} "${notices[@]}"
+      - if: runner.os == 'Linux'
+        run: python scripts/package_native.py --npm-meta
+      - name: Build the manylinux wheel
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'auditwheel==6.8.2' 'patchelf==0.19.3.0'
+          auditwheel repair --plat manylinux_2_34_x86_64 --only-plat -w dist dist/*-linux_x86_64.whl
+          (cd dist && sha256sum -- *-manylinux_2_34_x86_64.whl > manylinux-wheel.sha256)
+      - name: Smoke test npm and pip installs
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d)"
+          npm_package=(dist/get-hired-cli-${{ matrix.npm_platform }}-*.tgz)
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            wheel=(dist/get_hired_cli-*-py3-none-${{ matrix.wheel_platform }}.whl)
+          else
+            wheel=(dist/get_hired_cli-*-py3-none-manylinux_2_34_x86_64.whl)
+          fi
+          npm install --offline --ignore-scripts --no-audit --prefix "$smoke_dir/npm" "$PWD/${npm_package[0]}"
+          node "$smoke_dir/npm/node_modules/get-hired-cli-${{ matrix.npm_platform }}/cli.cjs" --version
+          python -m venv "$smoke_dir/python"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            bin="$smoke_dir/python/Scripts"
+          else
+            bin="$smoke_dir/python/bin"
+          fi
+          "$bin/python" -m pip install --no-index --no-deps "${wheel[0]}"
+          "$bin/get-hired" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: get-hired-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

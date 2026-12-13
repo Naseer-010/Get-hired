@@ -39,10 +39,12 @@ show_help() {
   cat <<'HELP'
 get-hired: one Linux file, user-owned agent and configuration
 
-  ./Get-Hired-Linux.run                  Install/setup if needed, then native chat
-  ./Get-Hired-Linux.run console [--faux]  Open chat (/setup, /settings, /model, /link)
-  ./Get-Hired-Linux.run tui [--faux]      Open the terminal dashboard
+  ./Get-Hired-Linux.run                  Install if needed, then open chat
+  ./Get-Hired-Linux.run tui [--faux]      Open chat (/setup, /connect, /mcp, /profile)
+  ./Get-Hired-Linux.run dashboard [--faux]
+                                         Review opportunities and activity
   ./Get-Hired-Linux.run setup [section]  Run the native setup wizard
+  ./Get-Hired-Linux.run browser          Install optional browser support
   ./Get-Hired-Linux.run models [role] [model]
   ./Get-Hired-Linux.run link [telegram] [--chat-id ID]
   ./Get-Hired-Linux.run unlink [telegram]
@@ -407,33 +409,40 @@ setup_native() {
       if command -v ollama >/dev/null && confirm 'Start local Ollama at localhost:11434 for model setup if it is not already running?'; then start_ollama_endpoint http://127.0.0.1:11434/api/tags 127.0.0.1:11434; fi;;
   esac
   native --log-level warn setup "$@"
-  ensure_browser
-  printf 'configured\n' > "$GH_CONFIGURED"
+  if [[ "${1:-all}" == all ]]; then
+    ensure_browser
+    if [[ ! -f "$GH_CONFIGURED" ]]; then
+      printf 'configured\n' > "$GH_CONFIGURED"
+      offer_background
+    fi
+  fi
+}
+open_chat() {
+  if [[ " $* " != *' --faux '* ]] && command -v ollama >/dev/null; then
+    start_configured_ollama || log 'Open /setup to review your model connection.'
+  fi
+  native chat "$@"
 }
 console() {
   ensure_install
   initialize_config
-  if [[ ! -f "$GH_CONFIGURED" ]]; then setup_native; offer_background; fi
-  ensure_browser
-  start_configured_ollama
-  native chat "$@"
+  open_chat "$@"
 }
 menu() {
   local choice
   ensure_install; initialize_config
-  if [[ ! -f "$GH_CONFIGURED" ]]; then setup_native; offer_background; fi
   while true; do
     printf '\nget-hired\n  1 Console\n  2 Setup/settings\n  3 Models\n  4 Link Telegram\n  5 Start background service\n  6 Stop service\n  7 Service status\n  8 Dashboard\n  0 Exit\nChoice: ' >&2
     IFS= read -r choice || return 0
     case "$choice" in
-      1) start_configured_ollama; native chat;;
+      1) open_chat;;
       2) setup_native menu;;
       3) start_configured_ollama; native model;;
       4) native link telegram;;
       5) stop_owned_ollama; start_service;;
       6) stop_service;;
       7) service_status;;
-      8) native tui;;
+      8) native dashboard;;
       0|q|quit|exit) return 0;;
       *) log 'Choose 0–8.';;
     esac
@@ -451,10 +460,11 @@ main() {
     start) start_service "$@";;
     stop) stop_service;;
     status) service_status;;
-    console|chat) console "$@";;
-    tui) ensure_install; initialize_config; native tui "$@";;
+    console|chat|tui) console "$@";;
+    dashboard) ensure_install; initialize_config; native dashboard "$@";;
     menu) menu;;
     setup) ensure_install; initialize_config; setup_native "$@";;
+    browser) ensure_install; initialize_config; ensure_browser;;
     models|model) ensure_install; initialize_config; start_configured_ollama; native model "$@";;
     link|unlink|settings) ensure_install; initialize_config; native "$mode" "$@";;
     *) fail 'Unknown launcher mode. Use help to see available commands.'; return 2;;

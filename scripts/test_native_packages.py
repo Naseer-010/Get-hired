@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Check binary validation and release archive contents without a target toolchain."""
+
+import base64
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+from package_native import NAME, PLATFORMS, npm_package, package
+
+
+LINUX = "x86_64-unknown-linux-gnu"
+WINDOWS = "x86_64-pc-windows-msvc"
+VERSION = "1.2.3"
+
+
+def linux_stub():
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<HH", header, 16, 3, 62)
+    return header
+
+
+def windows_stub():
+    header = bytearray(96)
+    header[:2] = b"MZ"
+    struct.pack_into("<I", header, 0x3C, 64)
+    header[64:68] = b"PE\0\0"
+    struct.pack_into("<H", header, 68, 0x8664)
+    struct.pack_into("<HH", header, 86, 2, 0x20B)
+    return header
+
+
+class PackageTests(unittest.TestCase):
+    def test_archives_wheel_record_and_npm_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            notice = output / "Example-Notice"
+            notice.write_text("license test", encoding="utf-8")
+            binaries = {LINUX: linux_stub(), WINDOWS: windows_stub()}
+            for target, contents in binaries.items():
+                with self.subTest(target=target):
+                    platform = PLATFORMS[target]
+                    binary = output / platform.executable
+                    binary.write_bytes(contents)
+                    standalone, native, npm, wheel = package(output, VERSION, target, binary, [notice])
+                    self.assertEqual(standalone.read_bytes(), contents)
+                    native_name = f"get-hired-{VERSION}-{target}/{binary.name}"
+                    if native.suffix == ".zip":
+                        with zipfile.ZipFile(native) as archive:
+                            self.assertEqual(archive.read(native_name), contents)
+                    else:
+                        with tarfile.open(native) as archive:
+                            self.assertEqual(archive.extractfile(native_name).read(), contents)
+                            self.assertEqual(archive.getmember(native_name).mode, 0o755)
+                    with tarfile.open(npm) as archive:
+                        manifest = json.load(archive.extractfile("package/package.json"))
+                        self.assertEqual(manifest["os"], [platform.npm_os])
+                        self.assertEqual(manifest["cpu"], ["x64"])
+                        self.assertEqual(manifest["bin"]["get-hired"], "cli.cjs")
+                        self.assertTrue(archive.getmember(f"package/native/{binary.name}").mode & 0o100)
+                    with zipfile.ZipFile(wheel) as archive:
+                        self.assertIn("get_hired_cli/native/sidecar/playwright/index.mjs", archive.namelist())
+                        self.assertEqual(
+                            archive.read(f"get_hired_cli-{VERSION}.dist-info/licenses/{notice.name}"),
+                            b"license test",
+                        )
+                        record = f"get_hired_cli-{VERSION}.dist-info/RECORD"
+                        for name, digest, size in csv.reader(io.StringIO(archive.read(record).decode())):
+                            if name == record:
+                                self.assertEqual((digest, size), ("", ""))
+                                continue
+                            data = archive.read(name)
+                            expected = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+                            self.assertEqual((digest, int(size)), (f"sha256={expected}", len(data)))
+
+    def test_repacked_artifacts_are_deterministic_and_reject_wrong_platform(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            binary = output / "get-hired"
+            binary.write_bytes(linux_stub())
+            first = [path.read_bytes() for path in package(output, VERSION, LINUX, binary)]
+            second = [path.read_bytes() for path in package(output, VERSION, LINUX, binary)]
+            self.assertEqual(first, second)
+            with self.assertRaisesRegex(ValueError, "not an x64 executable for win32"):
+                package(output, VERSION, WINDOWS, binary)
+
+    def test_cross_platform_npm_package_installs_matching_optional_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = npm_package(Path(directory), VERSION)
+            with tarfile.open(path) as archive:
+                manifest = json.load(archive.extractfile("package/package.json"))
+                self.assertEqual(manifest["name"], NAME)
+                self.assertEqual(manifest["optionalDependencies"], {
+                    "get-hired-cli-linux-x64": VERSION,
+                    "get-hired-cli-win32-x64": VERSION,
+                })
+                self.assertTrue(archive.getmember("package/cli.cjs").mode & 0o100)
+
+
+if __name__ == "__main__":
+    unittest.main()

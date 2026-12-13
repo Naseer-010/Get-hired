@@ -154,6 +154,27 @@ async fn pause_and_continue_persist_across_chat_processes_and_eof_exits() {
 }
 
 #[tokio::test]
+async fn default_chat_routes_connection_help_and_mcp_commands() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[],
+        "/connect\n/mcp add local-demo \"example with spaces\" --arg \"private value\"\n/mcp list\n/profile\n/quit\n",
+    ).await;
+    let config = fixture.saved();
+    let server = &config.mcp.servers[0];
+    assert_eq!(server.name, "local-demo");
+    assert_eq!(server.command, "example with spaces");
+    assert_eq!(server.args, ["private value"]);
+    assert!(!config.telegram.enabled);
+    assert!(output.contains("Available app: Telegram"));
+    assert!(output.contains("local-demo") && output.contains("read-only"));
+    assert!(output.contains("No profile set up yet."));
+    assert!(
+        !output.contains("private value") && !output.contains("Error:"),
+        "{output}"
+    );
+}
+
+#[tokio::test]
 async fn native_settings_and_faux_model_commands_preserve_other_sections() {
     let fixture = Fixture::new();
     fixture

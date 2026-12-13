@@ -144,6 +144,8 @@ fn parse_category(s: &str) -> EvidenceCategory {
         "skill" => EvidenceCategory::Skill,
         "education" => EvidenceCategory::Education,
         "achievement" => EvidenceCategory::Achievement,
+        "credential" => EvidenceCategory::Credential,
+        "leadership" => EvidenceCategory::Leadership,
         "open_source" => EvidenceCategory::OpenSource,
         "publication" => EvidenceCategory::Publication,
         other => {
@@ -156,6 +158,39 @@ fn parse_category(s: &str) -> EvidenceCategory {
 mod tests {
     use super::*;
     use crate::Database;
+
+    #[tokio::test]
+    async fn compatibility_migration_reclassifies_bullets_without_replacing_evidence_ids() {
+        let db = Database::in_memory().await.unwrap();
+        for (id, source, details) in [
+            ("role-id", "resume:Lab", Some("Role: Engineer at Lab")),
+            ("project-id", "project:Compiler", Some("Project: Compiler")),
+            ("award-id", "resume", None),
+        ] {
+            EvidenceRepo::insert(db.pool(), id, "achievement", id, source, details, None)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(include_str!(
+            "../../migrations/006_resume_evidence_categories.sql"
+        ))
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let entries: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, category FROM evidence ORDER BY id")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            entries,
+            vec![
+                ("award-id".to_owned(), "achievement".to_owned()),
+                ("project-id".to_owned(), "project".to_owned()),
+                ("role-id".to_owned(), "experience".to_owned()),
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn test_evidence_bank_persistence_and_embeddings() {

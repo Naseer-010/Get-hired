@@ -18,6 +18,14 @@ pub mod ollama;
 pub trait Prompter {
     fn ask(&mut self, label: &str, default: Option<&str>) -> Result<String>;
     fn secret(&mut self, label: &str) -> Result<String>;
+
+    fn choose(&mut self, label: &str, choices: &[(&str, &str)], default: &str) -> Result<String> {
+        for (value, description) in choices {
+            println!("  {value}  {description}");
+        }
+        println!();
+        self.ask(label, Some(default))
+    }
 }
 pub struct TerminalPrompt;
 impl Prompter for TerminalPrompt {
@@ -26,6 +34,22 @@ impl Prompter for TerminalPrompt {
     }
     fn secret(&mut self, label: &str) -> Result<String> {
         prompt_secret(label)
+    }
+
+    fn choose(&mut self, label: &str, choices: &[(&str, &str)], default: &str) -> Result<String> {
+        if !crate::terminal_ui::is_interactive() {
+            for (value, description) in choices {
+                println!("  {value}  {description}");
+            }
+            return self.ask(label, Some(default));
+        }
+        let initial = choices
+            .iter()
+            .position(|(value, _)| *value == default)
+            .unwrap_or(0);
+        crate::terminal_ui::choose(label, choices, initial)?
+            .map(|index| choices[index].0.to_owned())
+            .context("Setup cancelled; completed sections are saved")
     }
 }
 
@@ -486,10 +510,21 @@ pub async fn setup_with_prompt(
     crate::terminal_ui::write_setup_heading(&mut io::stdout(), "Get Hired / Setup")?;
     println!("  Enter  keep the suggested value\n  -      clear an optional field\n  /cancel  exit with completed sections saved\n");
     let section = match section {
-        Some("menu") => {
-            println!("  1 Models       2 Profile      3 Sources\n  4 Schedule     5 Safety       6 Monitoring\n  7 Telegram     8 Gmail        9 All sections\n");
-            p.ask("Section", Some("1"))?
-        }
+        Some("menu") => p.choose(
+            "Choose a setup section",
+            &[
+                ("1", "Models"),
+                ("2", "Profile"),
+                ("3", "Discovery sources"),
+                ("4", "Schedule"),
+                ("5", "Safety"),
+                ("6", "Profile monitoring"),
+                ("7", "Telegram"),
+                ("8", "Gmail"),
+                ("9", "All sections"),
+            ],
+            "1",
+        )?,
         Some(section) => section.to_string(),
         None => "all".to_string(),
     };
@@ -752,13 +787,20 @@ async fn configure_model(
     Ok(())
 }
 async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("  1  Local Ollama\n  2  Hosted API\n  3  Offline demo\n");
     let default = match config.drafting_llm.provider.as_str() {
         "faux" => "3",
         "ollama" => "1",
         _ => "2",
     };
-    let selection = p.ask("Model setup", Some(default))?;
+    let selection = p.choose(
+        "Model setup",
+        &[
+            ("1", "Local Ollama"),
+            ("2", "Hosted API"),
+            ("3", "Offline demo"),
+        ],
+        default,
+    )?;
     let provider = match selection.to_ascii_lowercase().as_str() {
         "1" | "ollama" | "local" => "ollama".to_string(),
         "3" | "faux" | "offline" => "faux".into(),
@@ -867,14 +909,18 @@ async fn setup_profile(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter
     let db = Database::new(&config.database_path).await?;
     let existing = ProfileRepo::load(db.pool()).await?;
     let (mut profile, keep) = loop {
-        println!("  1  Enter profile manually\n  2  Import a resume or profile file");
+        let mut choices = vec![
+            ("1", "Enter profile manually"),
+            ("2", "Import a resume or profile file"),
+        ];
         if existing.is_some() {
-            println!("  3  Keep existing profile");
+            choices.push(("3", "Keep existing profile"));
         }
-        println!("  4  Skip for now\n");
-        let selection = p.ask(
+        choices.push(("4", "Skip for now"));
+        let selection = p.choose(
             "Profile setup",
-            Some(if existing.is_some() { "3" } else { "1" }),
+            &choices,
+            if existing.is_some() { "3" } else { "1" },
         )?;
         match selection.as_str() {
             "4" | "skip" => return Ok(()),
@@ -893,10 +939,11 @@ async fn setup_profile(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter
                     continue;
                 }
                 let imported = async {
-                    let ext = Path::new(&file).extension().and_then(|ext| ext.to_str());
+                    let normalized = crate::profile::resume_path(&file)?;
+                    let ext = normalized.extension().and_then(|ext| ext.to_str());
                     let provider = match ext.map(str::to_ascii_lowercase).as_deref() {
                         Some("md" | "txt" | "pdf" | "docx") => {
-                            Some(get_hired_llm::build_provider(&config.drafting_llm)?)
+                            Some(crate::profile::build_resume_provider(&config.drafting_llm)?)
                         }
                         _ => None,
                     };

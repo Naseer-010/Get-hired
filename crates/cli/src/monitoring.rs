@@ -5,7 +5,6 @@ use get_hired_core::{
     evidence::{Evidence, EvidenceCategory},
     profile::UserProfile,
 };
-use get_hired_llm::build_provider;
 use get_hired_store::{
     repos::{AuditRepo, LearningRepo, ProfileRepo},
     Database,
@@ -120,7 +119,7 @@ async fn refresh_resume(path: &str, config: &AppConfig, db: &Database) -> Result
         "json" => serde_json::from_str(&content)?,
         "toml" => toml::from_str(&content)?,
         "md" | "txt" | "pdf" | "docx" => {
-            let llm = build_provider(&config.drafting_llm)?;
+            let llm = crate::profile::build_resume_provider(&config.drafting_llm)?;
             crate::profile::parse_unstructured_profile(&content, llm.as_ref()).await?
         }
         _ => anyhow::bail!("Supported monitored resume formats: json, toml, md, txt, pdf, docx"),

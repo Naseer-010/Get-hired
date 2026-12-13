@@ -56,46 +56,38 @@ pub const WORDMARK: [&str; 5] = [
 ];
 
 const COMMANDS: &[(&str, &str)] = &[
+    ("/setup", "Choose what to set up"),
+    ("/connect", "Connect Telegram"),
+    ("/mcp", "Manage MCP servers"),
+    ("/profile", "View your profile"),
+    ("/resume", "Import a résumé"),
     ("/status", "See the search queue"),
+    ("/dashboard", "Review opportunities and activity"),
     ("/run", "Run the discovery pipeline"),
     ("/drafts", "Review outreach drafts"),
     ("/apply", "Review applications"),
-    ("/profile", "View your profile"),
-    ("/resume", "Import a résumé"),
     ("/model", "Choose a model"),
     ("/settings", "Open settings"),
-    ("/setup", "Run guided setup"),
+    ("/sources", "View discovery sources"),
+    ("/evidence", "Search profile evidence"),
+    ("/clear", "Start a fresh conversation"),
     ("/help", "Browse all commands"),
     ("/quit", "Close the console"),
 ];
 
 pub fn print_chat_home(mode: &str, model: &str) -> Result<()> {
     let mut out = io::stdout();
-    let width = crossterm::terminal::size()?.0 as usize;
-    let padding = " ".repeat(width.saturating_sub(50) / 2);
     writeln!(out)?;
-    execute!(
-        out,
-        SetForegroundColor(crossterm::style::Color::Rgb {
-            r: 112,
-            g: 198,
-            b: 160
-        })
-    )?;
-    if width >= 43 {
-        for line in WORDMARK {
-            writeln!(out, "{padding}{line}")?;
-        }
-    } else {
-        writeln!(out, "Get Hired")?;
-    }
-    execute!(out, ResetColor)?;
-    writeln!(out, "\n{padding}Career console   /   {mode}\n")?;
-    for (command, label) in COMMANDS.iter().take(4) {
-        writeln!(out, "{padding}  {command:<12} {label}")?;
-    }
-    writeln!(out, "\n{padding}Model   {model}\n")?;
+    write_setup_heading(&mut out, "Get Hired  /  Career chat")?;
+    writeln!(out, "  {model}  ·  {mode}\n")?;
+    writeln!(out, "  Ask about your search or type / for commands.\n")?;
     Ok(())
+}
+
+pub fn is_interactive() -> bool {
+    io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
 }
 
 struct RawInput;
@@ -105,6 +97,88 @@ impl Drop for RawInput {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), DisableBracketedPaste);
     }
+}
+
+/// Select an item without leaving inline chat scrollback.
+pub fn choose(title: &str, choices: &[(&str, &str)], default: usize) -> Result<Option<usize>> {
+    if choices.is_empty() {
+        return Ok(None);
+    }
+    enable_raw_mode()?;
+    let raw = RawInput;
+    let height = crossterm::terminal::size()?
+        .1
+        .min((choices.len() + 2) as u16);
+    let mut terminal = Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Inline(height),
+        },
+    )?;
+    let mut selected = default.min(choices.len() - 1);
+    let answer = loop {
+        terminal.draw(|frame| {
+            let area = frame.area();
+            frame.render_widget(
+                Paragraph::new(format!("  {title}")).style(Style::default().fg(SIGNAL)),
+                Rect::new(area.x, area.y, area.width, area.height.min(1)),
+            );
+            let count = area.height.saturating_sub(2) as usize;
+            let first = selected.saturating_sub(count.saturating_sub(1));
+            for (index, (_, label)) in choices.iter().enumerate().skip(first).take(count) {
+                let offset = (index - first) as u16 + 1;
+                let (prefix, style) = if index == selected {
+                    (
+                        " › ",
+                        Style::default()
+                            .fg(TEXT)
+                            .bg(SELECTION)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    ("   ", Style::default().fg(MUTED))
+                };
+                frame.render_widget(
+                    Paragraph::new(format!("{prefix}{label}")).style(style),
+                    Rect::new(area.x, area.y + offset, area.width, 1),
+                );
+            }
+            if area.height > 1 {
+                frame.render_widget(
+                    Paragraph::new("  ↑↓ select  ·  Enter confirm  ·  Esc back")
+                        .style(Style::default().fg(MUTED)),
+                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
+                );
+            }
+        })?;
+        if let Event::Key(key) = event::read()? {
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            match key.code {
+                KeyCode::Up => selected = selected.saturating_sub(1),
+                KeyCode::Down => selected = (selected + 1).min(choices.len() - 1),
+                KeyCode::Enter => break Some(selected),
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break None,
+                KeyCode::Char(digit) if digit.is_ascii_digit() => {
+                    if let Some(index) = choices
+                        .iter()
+                        .position(|(value, _)| value.starts_with(digit))
+                    {
+                        break Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    let origin = terminal.get_frame().area();
+    terminal.clear()?;
+    terminal.show_cursor()?;
+    execute!(terminal.backend_mut(), MoveTo(origin.x, origin.y))?;
+    drop(raw);
+    Ok(answer)
 }
 
 /// Edit one prompt inline. Command handlers run in cooked mode so their output
@@ -171,7 +245,7 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
             }
             if area.height > 1 {
                 let help = if palette {
-                    " ↑↓  select    Tab  insert    Esc  close"
+                    " ↑↓  select    Enter  run    Tab  insert    Esc  close"
                 } else {
                     " Enter  submit    Ctrl+P  commands    ↑↓  history"
                 };
@@ -234,16 +308,8 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
                         cursor = input.len();
                         palette = false;
                     }
-                    KeyCode::Enter
-                        if palette
-                            && !matches.is_empty()
-                            && !COMMANDS.iter().any(|(name, _)| *name == text) =>
-                    {
-                        if let Some((name, _)) = matches.get(selected) {
-                            input = format!("{name} ").chars().collect();
-                            cursor = input.len();
-                        }
-                        palette = false;
+                    KeyCode::Enter if palette && !matches.is_empty() => {
+                        break Some(matches[selected].0.to_string())
                     }
                     KeyCode::Enter => break Some(text.trim().to_string()),
                     KeyCode::Up if palette => selected = selected.saturating_sub(1),
@@ -269,6 +335,8 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
                     KeyCode::Backspace if cursor > 0 => {
                         cursor -= 1;
                         input.remove(cursor);
+                        palette = input.first() == Some(&'/') && !input.contains(&' ');
+                        selected = 0;
                     }
                     KeyCode::Delete if cursor < input.len() => {
                         input.remove(cursor);

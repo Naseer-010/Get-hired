@@ -29,6 +29,12 @@ pub struct UserProfile {
     pub education: Vec<Education>,
     #[serde(default)]
     pub projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub achievements: Vec<Achievement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<Credential>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leadership: Vec<Experience>,
     #[serde(default)]
     pub preferences: JobPreferences,
     #[serde(default)]
@@ -64,6 +70,9 @@ impl UserProfile {
             experiences: vec![],
             education: vec![],
             projects: vec![],
+            achievements: vec![],
+            credentials: vec![],
+            leadership: vec![],
             preferences: JobPreferences::default(),
             rubric: ScoringRubric::default(),
             safety_limits: SafetyLimits::default(),
@@ -84,28 +93,48 @@ impl UserProfile {
         for skill in &self.skills {
             self.evidence_bank.add(Evidence::new(
                 EvidenceCategory::Skill,
-                format!("Proficient in {}", skill),
+                format!("Skill: {skill}"),
                 "profile",
             ));
         }
 
-        // Add experiences and their atomic achievement highlights
-        for exp in &self.experiences {
-            let claim = format!("{} at {}", exp.title, exp.company);
-            let mut evidence = Evidence::new(EvidenceCategory::Experience, claim, "resume");
-            if let Some(ref desc) = exp.description {
-                evidence = evidence.with_details(desc.clone());
+        for (exp, category) in self
+            .experiences
+            .iter()
+            .map(|exp| (exp, EvidenceCategory::Experience))
+            .chain(
+                self.leadership
+                    .iter()
+                    .map(|exp| (exp, EvidenceCategory::Leadership)),
+            )
+        {
+            let (claim, source) = if exp.company.trim().is_empty() {
+                (exp.title.clone(), "resume:independent".to_owned())
+            } else {
+                (
+                    format!("{} at {}", exp.title, exp.company),
+                    format!("resume:{}", exp.company),
+                )
+            };
+            let details = [
+                exp.start_date.as_deref(),
+                exp.end_date.as_deref(),
+                exp.description.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" | ");
+            let mut evidence = Evidence::new(category.clone(), claim.clone(), "resume");
+            if !details.is_empty() {
+                evidence = evidence.with_details(details);
             }
             self.evidence_bank.add(evidence);
 
             for highlight in &exp.highlights {
                 self.evidence_bank.add(
-                    Evidence::new(
-                        EvidenceCategory::Achievement,
-                        highlight.clone(),
-                        format!("resume:{}", exp.company),
-                    )
-                    .with_details(format!("Role: {} at {}", exp.title, exp.company)),
+                    Evidence::new(category.clone(), highlight.clone(), &source)
+                        .with_details(format!("Role: {claim}")),
                 );
             }
         }
@@ -121,6 +150,10 @@ impl UserProfile {
             if !proj.tech_stack.is_empty() {
                 detail_parts.push(format!("Tech stack: {}", proj.tech_stack.join(", ")));
             }
+            detail_parts.extend(proj.url.iter().cloned());
+            if proj.repo != proj.url {
+                detail_parts.extend(proj.repo.iter().cloned());
+            }
             if !detail_parts.is_empty() {
                 evidence = evidence.with_details(detail_parts.join(" | "));
             }
@@ -129,7 +162,7 @@ impl UserProfile {
             for highlight in &proj.highlights {
                 self.evidence_bank.add(
                     Evidence::new(
-                        EvidenceCategory::Achievement,
+                        EvidenceCategory::Project,
                         highlight.clone(),
                         format!("project:{}", proj.name),
                     )
@@ -140,17 +173,91 @@ impl UserProfile {
 
         // Add education
         for edu in &self.education {
-            let claim = format!("{} in {} from {}", edu.degree, edu.field, edu.institution);
-            self.evidence_bank
-                .add(Evidence::new(EvidenceCategory::Education, claim, "resume"));
+            let claim = if edu.field.is_empty() || edu.degree.ends_with(&edu.field) {
+                format!("{} from {}", edu.degree, edu.institution)
+            } else {
+                format!("{} in {} from {}", edu.degree, edu.field, edu.institution)
+            };
+            let mut details: Vec<_> = [edu.start_date.as_deref(), edu.end_date.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+            details.extend(edu.gpa.iter().map(|value| format!("GPA: {value}")));
+            let mut evidence = Evidence::new(EvidenceCategory::Education, claim, "resume");
+            if !details.is_empty() {
+                evidence = evidence.with_details(details.join(" | "));
+            }
+            self.evidence_bank.add(evidence);
+        }
+        for award in &self.achievements {
+            let details = [
+                award.details.as_deref(),
+                award.date.as_deref(),
+                award.url.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" | ");
+            let mut evidence = Evidence::new(EvidenceCategory::Achievement, &award.title, "resume");
+            if !details.is_empty() {
+                evidence = evidence.with_details(details);
+            }
+            self.evidence_bank.add(evidence);
+        }
+        for credential in &self.credentials {
+            let kind = match credential.kind {
+                CredentialKind::Certification => "Certification",
+                CredentialKind::Course => "Course",
+            };
+            let details = [
+                Some(kind),
+                credential.issuer.as_deref(),
+                credential.date.as_deref(),
+                credential.url.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" | ");
+            self.evidence_bank.add(
+                Evidence::new(EvidenceCategory::Credential, &credential.name, "resume")
+                    .with_details(details),
+            );
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Achievement {
+    pub title: String,
+    pub details: Option<String>,
+    pub date: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Credential {
+    pub name: String,
+    pub kind: CredentialKind,
+    pub issuer: Option<String>,
+    pub date: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    Certification,
+    Course,
 }
 
 /// A work experience entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Experience {
     pub title: String,
+    #[serde(default)]
     pub company: String,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
@@ -164,6 +271,7 @@ pub struct Experience {
 pub struct Education {
     pub institution: String,
     pub degree: String,
+    #[serde(default)]
     pub field: String,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
@@ -236,7 +344,7 @@ mod tests {
         assert_eq!(
             profile
                 .evidence_bank
-                .by_category(&EvidenceCategory::Achievement)
+                .by_category(&EvidenceCategory::Experience)
                 .len(),
             2
         );

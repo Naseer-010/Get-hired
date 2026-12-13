@@ -140,15 +140,18 @@ serve_worker --faux
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'data').exists())
 
-    def test_dashboard_passes_native_arguments_without_running_setup(self):
-        result = self.shell('''
+    def test_chat_and_dashboard_open_without_running_setup(self):
+        commands = '''
 ensure_install() { :; }
 initialize_config() { :; }
 setup_native() { return 99; }
+ensure_browser() { return 98; }
 native() { printf '%s\n' "$*"; }
-main tui --faux
-''')
-        self.assertEqual(result.stdout.strip(), 'tui --faux')
+'''
+        for mode, native_command in [('tui', 'chat'), ('dashboard', 'dashboard')]:
+            with self.subTest(mode=mode):
+                result = self.shell(commands + f'main {mode} --faux')
+                self.assertEqual(result.stdout.strip(), f'{native_command} --faux')
 
     @unittest.skipUnless((ROOT / 'target/debug/get-hired').is_file(), 'build the native CLI to test resume import')
     def test_resume_wizard_recovers_from_empty_openrouter_replies(self):

@@ -483,7 +483,7 @@ function Run-Background {
         Start-Sleep -Seconds 15
     }
 }
-function Prepare-Runtime {
+function Prepare-Runtime([switch]$ChatOnly) {
     Refresh-Path
     Clear-ManagedEnvironment
     $env:GET_HIRED_CONFIG = $script:ConfigFile
@@ -497,7 +497,7 @@ function Prepare-Runtime {
     $enabled = & $script:Binary --config $script:ConfigFile settings get apply.enabled
     if ($LASTEXITCODE -ne 0) { throw 'Cannot read browser settings.' }
     $script:Settings.BrowserEnabled = (($enabled -join '').Trim() -eq 'true')
-    Ensure-Browser $source
+    if (-not $ChatOnly) { Ensure-Browser $source }
     return $source
 }
 function Run-Setup {
@@ -512,10 +512,17 @@ function Run-Setup {
     Write-Host 'Setup saved. Open the console and type /help for settings, models, Telegram and review commands.' -ForegroundColor Green
     if (Read-Yes 'Run in the background now and at future Windows sign-ins?' $true) { Start-ConfiguredOllama; Enable-Startup }
 }
+function Open-Chat {
+    if (Find-Executable @('ollama.exe')) {
+        try { Start-ConfiguredOllama }
+        catch { Write-Host 'Open /setup to review your model connection.' -ForegroundColor Yellow }
+    }
+    Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'chat')
+}
 function Show-Menu {
     while ($true) {
         Write-Host "`nget-hired | $script:SourceVersion" -ForegroundColor Cyan
-        Write-Host '1 Open console (/settings, /model, /link telegram, /help)'
+        Write-Host '1 Open chat (/setup, /connect, /mcp, /profile)'
         Write-Host '2 Start background agent / enable sign-in startup'
         Write-Host '3 Run agent in this window (Ctrl+C stops)'
         Write-Host '4 Guided settings and profile'
@@ -530,7 +537,7 @@ function Show-Menu {
         $choice = (Read-Host 'Choose').Trim().ToUpperInvariant()
         switch ($choice) {
             '0' { return }
-            '1' { Start-ConfiguredOllama; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'chat') }
+            '1' { Open-Chat }
             '2' { Start-ConfiguredOllama; Enable-Startup }
             '3' { Stop-Agent; Start-ConfiguredOllama; Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'serve', '--foreground') }
             '4' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'settings') }
@@ -539,7 +546,7 @@ function Show-Menu {
             '7' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'status'); Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'doctor') }
             '8' { Start-Process explorer.exe $script:Root; Start-Process notepad.exe ('"' + $script:ConfigFile + '"') -Wait; Write-Host 'Valid settings reload automatically; changing storage paths requires a service restart.' }
             '9' { Stop-Agent; Unregister-ScheduledTask -TaskName (Task-Name) -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'Agent stopped; sign-in startup disabled.' }
-            'D' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'tui') }
+            'D' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'dashboard') }
             'S' { Run-Setup }
             default { Write-Host 'Choose one of the displayed options.' -ForegroundColor Yellow }
         }
@@ -572,18 +579,14 @@ try {
     }
     Set-Location $script:Root
     if ($Mode -eq 'background') {
-        if (-not $script:Settings.SetupComplete) { throw 'Complete interactive setup before enabling the background agent.' }
         $null = Prepare-Runtime
         Start-ConfiguredOllama
         Run-Background
     } elseif ($Mode -eq 'stop') { Stop-Agent }
     else {
-        Write-Host 'First setup installs dependencies, downloads selected models, and builds the bundled app.' -ForegroundColor Cyan
-        Write-Host 'Allow about 40 GB free space for models, compiler, browser and build cache. Keep an up-to-date NVIDIA driver.'
-        if (-not $script:Settings.SetupComplete -or $Mode -eq 'setup') { Run-Setup }
-        $null = Prepare-Runtime
-        Start-ConfiguredOllama
-        Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'chat')
+        if ($Mode -eq 'setup') { Run-Setup }
+        $null = Prepare-Runtime -ChatOnly
+        Open-Chat
         Show-Menu
     }
 } catch {

@@ -4,6 +4,7 @@ pub mod chat;
 pub mod config;
 pub mod doctor;
 pub mod link;
+pub mod mcp_command;
 pub mod monitoring;
 pub mod profile;
 pub mod runtime;
@@ -36,7 +37,7 @@ pub struct Cli {
     pub dry_run: bool,
 
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -165,9 +166,15 @@ pub enum Commands {
     /// Show current status and statistics
     Status,
 
-    /// Launch the interactive TUI dashboard
+    /// Open the interactive career chat
     Tui {
         /// Use offline faux sources and faux LLM (for safe testing)
+        #[arg(long)]
+        faux: bool,
+    },
+    /// Open the opportunities, profile and review dashboard
+    Dashboard {
+        /// Use offline models and simulated review actions
         #[arg(long)]
         faux: bool,
     },
@@ -564,9 +571,15 @@ mod tests {
     #[test]
     fn test_tui_faux_flag_parsing() {
         let default_cli = Cli::try_parse_from(["get-hired", "tui"]).unwrap();
-        assert!(matches!(default_cli.command, Commands::Tui { faux: false }));
+        assert!(matches!(
+            default_cli.command,
+            Some(Commands::Tui { faux: false })
+        ));
 
         let faux_cli = Cli::try_parse_from(["get-hired", "tui", "--faux"]).unwrap();
-        assert!(matches!(faux_cli.command, Commands::Tui { faux: true }));
+        assert!(matches!(
+            faux_cli.command,
+            Some(Commands::Tui { faux: true })
+        ));
     }
 }

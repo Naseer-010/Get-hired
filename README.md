@@ -29,7 +29,7 @@ External services define practical boundaries. GitHub exposes finite, permission
 
 ## Single-file installation: Windows and Linux
 
-Download the file for your system. Each launcher contains the application source, installs prerequisites, builds get-hired, and opens its own guided terminal setup. Git and Docker are optional.
+Download the file for your system. Each launcher contains the application source, installs prerequisites, builds get-hired, and opens chat. Type `/setup` to configure the parts you need. Git and Docker are optional.
 
 | System | File | Start |
 |---|---|---|
@@ -47,7 +47,7 @@ After setup, use the console to change configuration and connect your phone:
 /model drafting qwen2.5:7b-instruct
 /settings set safety.daily_email_cap 5
 /setup gmail
-/link telegram
+/connect
 /links
 /status
 /help
@@ -56,6 +56,8 @@ After setup, use the console to change configuration and connect your phone:
 For Telegram, create a bot with BotFather, enter its token at the hidden prompt, then open the one-time pairing link and press Start. Enable the launcher's background service to receive digests and approval cards when the console is closed. Windows uses a sign-in Scheduled Task; Linux uses a systemd user service, with foreground fallback. Keep the machine awake and connected.
 
 See the [Windows guide](docs/windows.md), [Linux guide](docs/linux.md) and [interactive CLI guide](docs/interactive-cli.md) for installation, every setup option, credentials, model changes, service controls and troubleshooting. This is get-hired's own interface and model harness.
+
+For downloads that start without a Rust build, see [native executables and npm/pip packages](docs/distribution.md).
 
 ## Quick start
 
@@ -374,10 +376,11 @@ Use `get-hired COMMAND --help` for exact flags. IDs are shown by list commands; 
 | `status` / `audit [--limit 50]` | Inspect progress and durable audit events. |
 | `config path/show/generate/set-dry-run` | Inspect and manage configuration. |
 | `export [all|opportunities|drafts|applications|answers|evidence|audit|profile]` | Export JSON or CSV. |
-| `chat [--faux]` / `tui [--faux]` | Interactive advice/setup and terminal review. |
+| `chat [--faux]` / `tui [--faux]` | Interactive chat and setup. |
+| `dashboard [--faux]` | Terminal queue, résumé and review dashboard. |
 | `plugins` / `mcp add/list/test/remove/serve` | Inspect extensions and configure research tools. |
 
-Chat provides `/setup`, `/settings`, `/model`, `/link telegram`, `/links`, `/pause`, `/continue`, `/profile setup`, `/resume`, `/github`, `/projects`, `/sources`, `/run`, `/drafts`, `/apply`, `/evidence`, `/status`, and `/help`. Free-text chat supplies advice from the configured model; slash commands perform the supported operations. Use the approval commands or Telegram cards for external actions.
+Type `/` for the command picker. Use `/setup` for guided settings, `/connect` for Telegram, `/mcp` for tool servers, and `/profile` for your résumé summary. Ask for a search update in chat or open `/dashboard` to review the queue. External actions require explicit approval.
 
 ## Configuration reference
 

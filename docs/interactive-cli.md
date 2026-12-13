@@ -9,22 +9,21 @@ For installation and platform launchers, start with the [README](../README.md). 
 After installing the prerequisites and binary:
 
 ```sh
-get-hired setup
-get-hired chat
+get-hired
 ```
 
-The interactive console accepts questions and slash commands. Press **Ctrl+P** or type **/** to browse common commands. Use the arrow keys to select a command and **Tab** to insert it. Outside the picker, **Up** and **Down** recall recent input. Type `/help` for the complete command list.
+Chat opens by default. Ask about your search, résumé, or interview preparation. Chat uses your current queue status to answer progress questions. Type **/** or press **Ctrl+P** to open the command picker. Use **Up** and **Down** to select, **Enter** to run, **Tab** to insert for editing, and **Esc** to dismiss. Outside the picker, the arrow keys recall recent input.
 
-Run `get-hired tui` to review your queue. Press **Ctrl+P** or **/** to select a view. Number keys **1–7** switch views directly. Use **Up** and **Down** to select records and **Page Up** or **Page Down** to read longer details. The footer shows the available review shortcuts.
+Choose `/setup` for the section picker and `/profile` to view your résumé summary. Open `/dashboard` for opportunities, detailed résumé sections, and human review. Its number keys **1–7** switch views. Press **Esc** to return to chat.
 
 If you downloaded the Linux launcher, run these commands from the directory containing the file. The launcher uses the executable in its private install directory.
 
 ```sh
 ./Get-Hired-Linux.run setup profile
-./Get-Hired-Linux.run tui
+./Get-Hired-Linux.run
 ```
 
-Use `setup profile` to retry a resume import with the model settings you already saved. If the hosted model returns an empty response, the wizard keeps the profile menu open so you can retry, enter details manually, or continue setup.
+Use `setup profile` or `/resume` to re-import with your current model. Résumé import keeps role and project details with their sections and stores awards, credentials, leadership, education dates, and grades separately. With Poppler's link extractor available, PDF imports include their embedded repository and credential links.
 
 Use the same explicit configuration path for every command when maintaining a separate installation:
 
@@ -143,13 +142,17 @@ Create a bot using [BotFather](https://t.me/BotFather), then run:
 get-hired link telegram
 ```
 
-Or use chat:
+In chat, open `/connect` and choose **Telegram**. You can also go straight to pairing:
 
 ```text
-/link telegram
+/connect telegram
 ```
 
 Paste the BotFather token into the hidden prompt. Open the one-time private-chat link displayed by the agent and press **Start**. The confirmation must match that link and arrive within the pairing window. Successful confirmation saves the authorized chat and enables Telegram.
+
+Keep the agent running to receive Telegram updates. Run `get-hired serve --foreground` in another terminal, or use the Linux launcher's `start` command to enable its user service.
+
+To configure tool connections, open `/mcp` and choose **Add a stdio server**. Enter the server's name, executable, and arguments. You can list configurations, test a connection, or remove a server from the same picker.
 
 For an explicitly selected existing chat or group:
 

@@ -22,7 +22,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::{Frame, Terminal};
 
-use get_hired_core::profile::UserProfile;
+use get_hired_core::profile::{CredentialKind, Experience, UserProfile};
 use get_hired_core::types::{Contact, Dossier};
 use get_hired_pipeline::Pipeline;
 use get_hired_store::models::{
@@ -35,7 +35,7 @@ use get_hired_store::repos::{
 };
 use get_hired_store::Database;
 
-use crate::config::{mask_secret, AppConfig};
+use crate::config::AppConfig;
 use crate::runtime;
 use crate::terminal_ui::{centered, surface, INK, MUTED, PANEL, SELECTION, SIGNAL, TEXT, WORDMARK};
 
@@ -111,9 +111,16 @@ struct OpportunityDetail {
     contacts: Vec<Contact>,
 }
 
+#[derive(Clone, Copy)]
+struct DocumentViewport {
+    last_offset: usize,
+    page_step: usize,
+}
+
 struct TuiState {
     active_tab: Tab,
     scroll: usize,
+    show_evidence: bool,
     selected_opp: usize,
     selected_draft: usize,
     selected_app: usize,
@@ -158,6 +165,7 @@ impl TuiState {
         Ok(Self {
             active_tab: Tab::Dashboard,
             scroll: 0,
+            show_evidence: false,
             selected_opp: 0,
             selected_draft: 0,
             selected_app: 0,
@@ -181,6 +189,7 @@ impl TuiState {
         match Self::load(db).await {
             Ok(fresh) => {
                 let tab = self.active_tab;
+                let show_evidence = self.show_evidence;
                 let sel_opp = self
                     .selected_opp
                     .min(fresh.opportunities.len().saturating_sub(1));
@@ -192,6 +201,7 @@ impl TuiState {
                     .min(fresh.applications.len().saturating_sub(1));
                 *self = fresh;
                 self.active_tab = tab;
+                self.show_evidence = show_evidence;
                 self.selected_opp = sel_opp;
                 self.selected_draft = sel_draft;
                 self.selected_app = sel_app;
@@ -237,6 +247,12 @@ impl TuiState {
         self.selected_app =
             (self.selected_app as isize + delta).clamp(0, max_idx as isize) as usize;
     }
+
+    fn navigate(&mut self, tab: Tab) {
+        self.active_tab = tab;
+        self.scroll = 0;
+        self.status_msg.clear();
+    }
 }
 
 async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
@@ -253,7 +269,9 @@ async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
 /// Launch the interactive ratatui TUI dashboard.
 pub async fn run_tui(config: &AppConfig, db: &Database, faux: bool) -> Result<()> {
     let mut state = TuiState::load(db).await?;
-    let (pipeline, _) = runtime::build_pipeline(config, db, faux, None).await?;
+    let mut review_config = config.clone();
+    review_config.mcp.enabled = false;
+    let (pipeline, _) = runtime::build_pipeline(&review_config, db, faux, None).await?;
 
     enable_raw_mode()?;
     let _screen = RestoreScreen;
@@ -300,12 +318,18 @@ async fn event_loop(
 ) -> Result<()> {
     let mut palette: Option<Palette> = None;
     loop {
+        let mut document_viewport = None;
         terminal.draw(|f| {
-            draw_ui(f, config, state, faux);
+            document_viewport = draw_ui(f, config, state, faux);
             if let Some(palette) = &palette {
                 draw_palette(f, palette);
             }
         })?;
+        if let Some(viewport) = document_viewport {
+            state.scroll = state.scroll.min(viewport.last_offset);
+        }
+        let document_scroll_limit = document_viewport.map(|viewport| viewport.last_offset);
+        let page_step = document_viewport.map_or(4, |viewport| viewport.page_step);
 
         if event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = event::read()? {
@@ -332,8 +356,7 @@ async fn event_loop(
                         KeyCode::Esc => palette = None,
                         KeyCode::Enter => {
                             if let Some(tab) = menu.matches().get(menu.selected) {
-                                state.active_tab = *tab;
-                                state.scroll = 0;
+                                state.navigate(*tab);
                                 palette = None;
                             }
                         }
@@ -367,25 +390,23 @@ async fn event_loop(
                 }
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Tab | KeyCode::Right => {
-                        state.active_tab = state.active_tab.next();
-                        state.scroll = 0;
-                    }
-                    KeyCode::BackTab | KeyCode::Left => {
-                        state.active_tab = state.active_tab.prev();
-                        state.scroll = 0;
-                    }
+                    KeyCode::Tab | KeyCode::Right => state.navigate(state.active_tab.next()),
+                    KeyCode::BackTab | KeyCode::Left => state.navigate(state.active_tab.prev()),
                     KeyCode::Char(digit @ '1'..='7') => {
-                        state.active_tab = Tab::ALL[(digit as u8 - b'1') as usize];
-                        state.scroll = 0;
+                        state.navigate(Tab::ALL[(digit as u8 - b'1') as usize]);
                     }
                     KeyCode::PageDown => {
-                        state.scroll = state
-                            .scroll
-                            .saturating_add(4)
-                            .min(state.audit.len().max(state.evidence.len()).max(32))
+                        state.scroll = state.scroll.saturating_add(page_step).min(
+                            document_scroll_limit.unwrap_or_else(|| {
+                                state.audit.len().max(state.evidence.len()).max(32)
+                            }),
+                        )
                     }
-                    KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(4),
+                    KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(page_step),
+                    KeyCode::Home if document_scroll_limit.is_some() => state.scroll = 0,
+                    KeyCode::End if document_scroll_limit.is_some() => {
+                        state.scroll = document_scroll_limit.unwrap_or_default()
+                    }
                     KeyCode::Down | KeyCode::Char('j') => match state.active_tab {
                         Tab::Opportunities => {
                             state.move_opp_selection(db, 1).await;
@@ -400,10 +421,10 @@ async fn event_loop(
                             state.scroll = 0;
                         }
                         _ => {
-                            state.scroll = state
-                                .scroll
-                                .saturating_add(1)
-                                .min(state.audit.len().max(state.evidence.len()))
+                            state.scroll = state.scroll.saturating_add(1).min(
+                                document_scroll_limit
+                                    .unwrap_or_else(|| state.audit.len().max(state.evidence.len())),
+                            )
                         }
                     },
                     KeyCode::Up | KeyCode::Char('k') => match state.active_tab {
@@ -421,6 +442,11 @@ async fn event_loop(
                         }
                         _ => state.scroll = state.scroll.saturating_sub(1),
                     },
+                    KeyCode::Char('e') if state.active_tab == Tab::ProfileEvidence => {
+                        state.show_evidence = !state.show_evidence;
+                        state.scroll = 0;
+                        state.status_msg.clear();
+                    }
                     KeyCode::Char('a') if state.active_tab == Tab::DraftsTracking => {
                         if let Some(draft) = state.drafts.get(state.selected_draft).cloned() {
                             match pipeline
@@ -517,7 +543,12 @@ async fn event_loop(
     }
 }
 
-fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState, faux: bool) {
+fn draw_ui(
+    f: &mut Frame,
+    config: &AppConfig,
+    state: &TuiState,
+    faux: bool,
+) -> Option<DocumentViewport> {
     let area = f.area();
     f.render_widget(
         Block::default().style(Style::default().bg(INK).fg(TEXT)),
@@ -530,7 +561,7 @@ fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState, faux: bool) {
                 .style(Style::default().fg(TEXT)),
             area,
         );
-        return;
+        return None;
     }
     let area = area.inner(Margin {
         horizontal: 2,
@@ -595,19 +626,31 @@ fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState, faux: bool) {
         );
     }
 
+    let mut document_viewport = None;
     match state.active_tab {
         Tab::Dashboard => draw_dashboard(f, content, state),
         Tab::Opportunities => draw_opportunities(f, content, state),
         Tab::DraftsTracking => draw_drafts_tracking(f, content, state),
         Tab::Applications => draw_applications(f, content, state),
-        Tab::ProfileEvidence => draw_profile_evidence(f, content, state),
-        Tab::ConfigKeys => draw_config_keys(f, content, config),
+        Tab::ProfileEvidence => document_viewport = Some(draw_profile(f, content, state)),
+        Tab::ConfigKeys => {
+            document_viewport = Some(draw_document(
+                f,
+                content,
+                " Integrations ",
+                integration_lines(config),
+                state.scroll,
+            ));
+        }
         Tab::AuditLog => draw_audit_log(f, content, state),
     }
     let actions = match state.active_tab {
         Tab::DraftsTracking => "↑↓ select  PgUp/PgDn read  a approve  x skip",
         Tab::Applications => "↑↓ select  PgUp/PgDn read  a approve  x skip  c complete",
         Tab::Opportunities => "↑↓ select  PgUp/PgDn read details",
+        Tab::ProfileEvidence if state.show_evidence => "↑↓ scroll  PgUp/PgDn page  e overview",
+        Tab::ProfileEvidence => "↑↓ scroll  PgUp/PgDn page  e evidence",
+        Tab::ConfigKeys => "↑↓ scroll  Esc close dashboard",
         _ => "r refresh  p pause/resume",
     };
     f.render_widget(
@@ -620,14 +663,15 @@ fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState, faux: bool) {
         status,
     );
     let navigation = if footer.width >= 57 {
-        " Tab switch view  / or Ctrl+P commands  q exit "
+        " Tab switch view  / or Ctrl+P views  Esc close dashboard "
     } else {
-        " Tab views  / commands  q exit "
+        " Tab views  / find  Esc close "
     };
     f.render_widget(
         Paragraph::new(navigation).style(Style::default().fg(SIGNAL).bg(PANEL)),
         footer,
     );
+    document_viewport
 }
 
 fn draw_dashboard(f: &mut Frame, area: Rect, state: &TuiState) {
@@ -1110,200 +1154,411 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
     f.render_widget(bank, bottom[1]);
 }
 
-fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(7), Constraint::Min(6)])
-        .split(area);
-
-    let profile_text = match &state.profile {
-        Some(p) => vec![
-            Line::from(format!("Name:     {} ({})", p.name, p.email)),
-            Line::from(format!(
-                "Headline: {}",
-                p.headline.as_deref().unwrap_or("-")
-            )),
-            Line::from(format!(
-                "Location: {}",
-                p.location.as_deref().unwrap_or("-")
-            )),
-            Line::from(format!("Skills:   {}", p.skills.join(", "))),
-            Line::from(format!(
-                "Counts:   {} experiences | {} projects | {} education",
-                p.experiences.len(),
-                p.projects.len(),
-                p.education.len()
-            )),
-        ],
-        None => vec![Line::from(
-            "No profile ingested yet. Run: get-hired profile ingest <path>",
-        )],
+fn draw_profile(f: &mut Frame, area: Rect, state: &TuiState) -> DocumentViewport {
+    let [tabs, document] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let selected = Style::default()
+        .fg(SIGNAL)
+        .bg(SELECTION)
+        .add_modifier(Modifier::BOLD);
+    let inactive = Style::default().fg(MUTED);
+    let overview_style = if state.show_evidence {
+        inactive
+    } else {
+        selected
     };
-
-    let top = Paragraph::new(profile_text)
-        .block(surface(" User Profile "))
-        .wrap(Wrap { trim: false });
-    f.render_widget(top, rows[0]);
-
-    let ev_rows: Vec<Row> = state
-        .evidence
-        .iter()
-        .skip(state.scroll)
-        .map(|e| {
-            let emb = if e.embedding.is_some() { "yes" } else { "no" };
-            Row::new(vec![
-                Cell::from(e.category.clone()),
-                Cell::from(e.claim.clone()),
-                Cell::from(e.source.clone()),
-                Cell::from(emb),
-            ])
-        })
-        .collect();
-
-    let table = Table::new(
-        ev_rows,
-        [
-            Constraint::Length(14),
-            Constraint::Min(30),
-            Constraint::Length(18),
-            Constraint::Length(5),
-        ],
-    )
-    .header(
-        Row::new(vec!["Category", "Claim", "Source", "Emb"])
-            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
-    )
-    .block(surface(format!(
-        " Evidence Bank ({} entries, offset {}) ",
-        state.evidence.len(),
-        state.scroll
-    )));
-    f.render_widget(table, rows[1]);
+    let evidence_style = if state.show_evidence {
+        selected
+    } else {
+        inactive
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" Overview ", overview_style),
+            Span::raw(" "),
+            Span::styled(
+                format!(" Evidence ({}) ", state.evidence.len()),
+                evidence_style,
+            ),
+        ])),
+        tabs,
+    );
+    let (title, lines) = if state.show_evidence {
+        (" Evidence ", evidence_lines(&state.evidence))
+    } else {
+        (" Profile ", profile_lines(state.profile.as_ref()))
+    };
+    draw_document(f, document, title, lines, state.scroll)
 }
 
-fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
-    let lines = vec![
-        Line::from(Span::styled(
-            "Scoring LLM (cheap/fast filter) & Drafting LLM (strong writer)",
-            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  Scoring:   {} / {} (key: {})",
-            config.scoring_llm.provider,
-            config.scoring_llm.model,
-            mask_secret(config.scoring_llm.api_key.as_deref())
-        )),
-        Line::from(format!(
-            "  Drafting:  {} / {} (key: {})",
-            config.drafting_llm.provider,
-            config.drafting_llm.model,
-            mask_secret(config.drafting_llm.api_key.as_deref())
-        )),
-        Line::from(format!(
-            "  Embedding: {} / {} (key: {})",
-            config.embedding_llm.provider,
-            config.embedding_llm.model,
-            mask_secret(config.embedding_llm.api_key.as_deref())
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Telegram Channel",
-            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  Enabled:   {} | Bot Token: {} | Chat ID: {}",
-            config.telegram.enabled,
-            mask_secret(config.telegram.bot_token.as_deref()),
-            config
-                .telegram
-                .chat_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "(not set)".to_string())
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Gmail OAuth2",
-            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  Enabled:       {} | Sender: {}",
-            config.gmail.enabled,
-            config.gmail.sender_email.as_deref().unwrap_or("(not set)")
-        )),
-        Line::from(format!(
-            "  Client ID:     {}",
-            mask_secret(config.gmail.client_id.as_deref())
-        )),
-        Line::from(format!(
-            "  Refresh Token: {}",
-            mask_secret(config.gmail.refresh_token.as_deref())
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Cron Schedule & Safety",
-            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  Discover Cron: {}",
-            config.schedule.discover_cron
-        )),
-        Line::from(format!("  Track Cron:    {}", config.schedule.track_cron)),
-        Line::from(format!("  Digest Cron:   {}", config.schedule.digest_cron)),
-        Line::from(format!(
-            "  Daily Email Cap: {} | Max Followups: {} ({}d interval)",
-            config.safety.daily_email_cap,
-            config.safety.max_followups,
-            config.safety.followup_interval_days
-        )),
-        Line::from(format!(
-            "  Daily Apply Cap: {}",
-            config.safety.daily_application_cap
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Browser Auto-Apply (Single Chromium Sidecar)",
-            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  Enabled:         {} | Headless: {}",
-            config.apply.enabled, config.apply.headless
-        )),
-        Line::from(format!(
-            "  Sidecar Script:  {}",
-            config.apply.sidecar_script
-        )),
-        Line::from(format!(
-            "  Chrome Binary:   {}",
-            config.apply.chrome_path.as_deref().unwrap_or("(auto)")
-        )),
-        Line::from(format!(
-            "  Screenshots Dir: {}",
-            config.apply.screenshots_dir
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Plugin API & MCP Support (rmcp)",
-            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  Plugin API:      v{} (protocol {})",
-            get_hired_plugin_api::PLUGIN_API_VERSION,
-            get_hired_plugin_api::PLUGIN_PROTOCOL_VERSION
-        )),
-        Line::from(format!(
-            "  MCP Client:      enabled={} | {} configured server(s)",
-            config.mcp.enabled,
-            config.mcp.servers.len()
-        )),
-        Line::from("  MCP Stdio Host:  `get-hired mcp serve` (read-only workspace tools)"),
-    ];
+fn profile_lines(profile: Option<&UserProfile>) -> Vec<Line<'static>> {
+    let Some(profile) = profile else {
+        return vec![Line::raw("Run /profile in chat to set up your profile.")];
+    };
+    let mut lines = vec![Line::styled(
+        profile.name.clone(),
+        Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
+    )];
+    let description = profile
+        .headline
+        .iter()
+        .chain(&profile.location)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !description.is_empty() {
+        lines.push(Line::styled(description, Style::default().fg(MUTED)));
+    }
+    if let Some(summary) = &profile.summary {
+        push_prose(&mut lines, summary, Style::default());
+    }
 
-    let widget = Paragraph::new(lines)
-        .block(surface(
-            " BYO API Keys, Telegram, Gmail, Apply, MCP & Schedule ",
-        ))
-        .wrap(Wrap { trim: false });
-    f.render_widget(widget, area);
+    append_roles(&mut lines, "Work experience", &profile.experiences);
+    if !profile.projects.is_empty() {
+        section(&mut lines, "Projects");
+        for project in &profile.projects {
+            lines.push(item_title(project.name.clone()));
+            if !project.tech_stack.is_empty() {
+                lines.push(Line::styled(
+                    project.tech_stack.join(" · "),
+                    Style::default().fg(MUTED),
+                ));
+            }
+            if let Some(description) = &project.description {
+                push_prose(&mut lines, description, Style::default());
+            }
+            append_bullets(&mut lines, &project.highlights);
+            lines.extend(
+                project
+                    .repo
+                    .iter()
+                    .chain(
+                        project
+                            .url
+                            .iter()
+                            .filter(|url| Some(*url) != project.repo.as_ref()),
+                    )
+                    .map(|url| Line::styled(url.clone(), Style::default().fg(MUTED))),
+            );
+            lines.push(Line::default());
+        }
+    }
+
+    if !profile.education.is_empty() {
+        section(&mut lines, "Education");
+        for education in &profile.education {
+            lines.push(item_title(education.institution.clone()));
+            let field = (!education.field.is_empty()
+                && !education.degree.contains(&education.field))
+            .then_some(education.field.as_str());
+            let degree = [Some(education.degree.as_str()), field]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            lines.push(Line::raw(degree));
+            append_dates(
+                &mut lines,
+                education.start_date.as_deref(),
+                education.end_date.as_deref(),
+            );
+            if let Some(gpa) = &education.gpa {
+                lines.push(Line::raw(format!("GPA {gpa}")));
+            }
+            lines.push(Line::default());
+        }
+    }
+
+    append_roles(&mut lines, "Leadership", &profile.leadership);
+    if !profile.achievements.is_empty() {
+        section(&mut lines, "Achievements");
+        for achievement in &profile.achievements {
+            lines.push(item_title(achievement.title.clone()));
+            if let Some(date) = &achievement.date {
+                lines.push(Line::styled(date.clone(), Style::default().fg(MUTED)));
+            }
+            if let Some(details) = &achievement.details {
+                push_prose(&mut lines, details, Style::default());
+            }
+            if let Some(url) = &achievement.url {
+                lines.push(Line::styled(url.clone(), Style::default().fg(MUTED)));
+            }
+            lines.push(Line::default());
+        }
+    }
+
+    if !profile.credentials.is_empty() {
+        section(&mut lines, "Credentials");
+        for credential in &profile.credentials {
+            lines.push(item_title(credential.name.clone()));
+            let kind = match credential.kind {
+                CredentialKind::Certification => "Certification",
+                CredentialKind::Course => "Course",
+            };
+            let detail = [
+                Some(kind),
+                credential.issuer.as_deref(),
+                credential.date.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            lines.push(Line::styled(detail, Style::default().fg(MUTED)));
+            if let Some(url) = &credential.url {
+                lines.push(Line::styled(url.clone(), Style::default().fg(MUTED)));
+            }
+            lines.push(Line::default());
+        }
+    }
+
+    if !profile.skills.is_empty() {
+        section(&mut lines, "Skills");
+        lines.push(Line::raw(profile.skills.join(" · ")));
+    }
+    lines
+}
+
+fn section(lines: &mut Vec<Line<'static>>, name: &'static str) {
+    if lines.last().is_some_and(|line| line.width() > 0) {
+        lines.push(Line::default());
+    }
+    lines.push(Line::styled(
+        name,
+        Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
+    ));
+}
+
+fn item_title(title: String) -> Line<'static> {
+    Line::styled(
+        title,
+        Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+    )
+}
+
+fn push_prose(lines: &mut Vec<Line<'static>>, text: &str, style: Style) {
+    lines.extend(
+        text.lines()
+            .map(|line| Line::styled(line.to_owned(), style)),
+    );
+}
+
+fn append_bullets(lines: &mut Vec<Line<'static>>, bullets: &[String]) {
+    for bullet in bullets {
+        if let Some((first, rest)) = bullet.split_once('\n') {
+            lines.push(Line::raw(format!("• {first}")));
+            push_prose(lines, rest, Style::default());
+        } else {
+            lines.push(Line::raw(format!("• {bullet}")));
+        }
+    }
+}
+
+fn append_dates(lines: &mut Vec<Line<'static>>, start: Option<&str>, end: Option<&str>) {
+    let dates = [start, end]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" – ");
+    if !dates.is_empty() {
+        lines.push(Line::styled(dates, Style::default().fg(MUTED)));
+    }
+}
+
+fn append_roles(lines: &mut Vec<Line<'static>>, name: &'static str, roles: &[Experience]) {
+    if roles.is_empty() {
+        return;
+    }
+    section(lines, name);
+    for role in roles {
+        let title = if role.company.trim().is_empty() {
+            role.title.clone()
+        } else {
+            format!("{} · {}", role.title, role.company)
+        };
+        lines.push(item_title(title));
+        append_dates(lines, role.start_date.as_deref(), role.end_date.as_deref());
+        if let Some(description) = &role.description {
+            push_prose(lines, description, Style::default());
+        }
+        append_bullets(lines, &role.highlights);
+        lines.push(Line::default());
+    }
+}
+
+fn evidence_lines(entries: &[EvidenceRow]) -> Vec<Line<'static>> {
+    if entries.is_empty() {
+        return vec![Line::raw("Evidence appears here after profile import.")];
+    }
+    let mut lines = Vec::new();
+    for entry in entries {
+        let category = match entry.category.as_str() {
+            "experience" => "Work experience",
+            "achievement" => "Achievement",
+            "project" => "Project",
+            "open_source" => "Open source",
+            "skill" => "Skill",
+            "education" => "Education",
+            "credential" => "Credential",
+            "leadership" => "Leadership",
+            "publication" => "Publication",
+            custom => custom.strip_prefix("custom:").unwrap_or(custom),
+        };
+        lines.push(Line::styled(
+            format!("{category} · {}", entry.source),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
+        ));
+        push_prose(&mut lines, &entry.claim, Style::default());
+        if let Some(details) = &entry.details {
+            push_prose(&mut lines, details, Style::default().fg(MUTED));
+        }
+        lines.push(Line::default());
+    }
+    lines
+}
+
+fn integration_lines(config: &AppConfig) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let telegram_configured = config
+        .telegram
+        .bot_token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty());
+    let telegram = match (
+        telegram_configured,
+        config.telegram.enabled,
+        config.telegram.chat_id,
+    ) {
+        (true, true, Some(_)) => "Linked",
+        (true, _, _) | (_, true, _) => "Setup incomplete or disabled",
+        _ => "Not linked",
+    };
+    section(&mut lines, "Telegram");
+    lines.push(Line::raw(telegram));
+    lines.push(Line::raw("In chat, run /connect and select Telegram."));
+
+    section(&mut lines, "MCP");
+    let active_servers = config
+        .mcp
+        .servers
+        .iter()
+        .filter(|server| server.enabled)
+        .count();
+    let mcp = if config.mcp.enabled {
+        format!(
+            "{active_servers} enabled · {} configured",
+            config.mcp.servers.len()
+        )
+    } else {
+        format!("Disabled · {} configured", config.mcp.servers.len())
+    };
+    lines.push(Line::raw(mcp));
+    lines.push(Line::raw("In chat, run /mcp to manage servers."));
+
+    section(&mut lines, "Models");
+    for (role, model) in [
+        ("Scoring", &config.scoring_llm),
+        ("Drafting", &config.drafting_llm),
+        ("Embedding", &config.embedding_llm),
+    ] {
+        lines.push(Line::raw(format!(
+            "{role} · {} / {}",
+            model.provider, model.model
+        )));
+    }
+    lines.push(Line::raw("In chat, run /model to choose a model."));
+
+    section(&mut lines, "Gmail");
+    let gmail = if config.gmail.enabled
+        && config.gmail.sender_email.is_some()
+        && config.gmail.refresh_token.is_some()
+    {
+        "Linked"
+    } else if config.gmail.enabled || config.gmail.client_id.is_some() {
+        "Setup incomplete or disabled"
+    } else {
+        "Not linked"
+    };
+    lines.push(Line::raw(gmail));
+    lines.push(Line::raw(
+        "In chat, run /setup gmail to configure delivery.",
+    ));
+    lines
+}
+
+fn draw_document(
+    f: &mut Frame,
+    area: Rect,
+    title: &'static str,
+    lines: Vec<Line<'static>>,
+    scroll: usize,
+) -> DocumentViewport {
+    let block = surface(title);
+    let mut bounds = block.inner(area);
+    bounds.width = bounds.width.min(96);
+    let mut lines = wrap_document(lines, usize::from(bounds.width));
+    while lines.last().is_some_and(|line| line.width() == 0) {
+        lines.pop();
+    }
+    let rows = usize::from(bounds.height);
+    let last_offset = lines.len().saturating_sub(rows);
+    let lines: Vec<_> = lines
+        .into_iter()
+        .skip(scroll.min(last_offset))
+        .take(rows)
+        .collect();
+    f.render_widget(block, area);
+    f.render_widget(Paragraph::new(lines), bounds);
+    DocumentViewport {
+        last_offset,
+        page_step: rows.saturating_sub(1).max(1),
+    }
+}
+
+/// Wrap on word boundaries, splitting long URLs by terminal cells so every row can be scrolled.
+fn wrap_document(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut wrapped = Vec::new();
+    for line in lines {
+        if line.width() <= width {
+            wrapped.push(line);
+            continue;
+        }
+
+        let mut buffer = String::new();
+        let mut used = 0;
+        for word in line.to_string().split_whitespace() {
+            let word = Span::raw(word);
+            if !buffer.is_empty() && used + 1 + word.width() > width {
+                wrapped.push(Line::styled(std::mem::take(&mut buffer), line.style));
+                used = 0;
+            }
+            if !buffer.is_empty() {
+                buffer.push(' ');
+                used += 1;
+            }
+            if word.width() <= width {
+                buffer.push_str(&word.content);
+                used += word.width();
+                continue;
+            }
+            for grapheme in word.styled_graphemes(line.style) {
+                let cell_width = Span::raw(grapheme.symbol).width();
+                if !buffer.is_empty() && used + cell_width > width {
+                    wrapped.push(Line::styled(std::mem::take(&mut buffer), line.style));
+                    used = 0;
+                }
+                buffer.push_str(grapheme.symbol);
+                used += cell_width;
+            }
+        }
+        if !buffer.is_empty() {
+            wrapped.push(Line::styled(buffer, line.style));
+        }
+    }
+    wrapped
 }
 
 fn draw_audit_log(f: &mut Frame, area: Rect, state: &TuiState) {
@@ -1340,4 +1595,109 @@ fn draw_audit_log(f: &mut Frame, area: Rect, state: &TuiState) {
         state.scroll
     )));
     f.render_widget(table, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_keeps_role_details_separate_from_awards() {
+        let profile: UserProfile = serde_json::from_value(serde_json::json!({
+            "name": "Asha Rao",
+            "email": "private@example.com",
+            "experiences": [{
+                "title": "Research Engineer",
+                "company": "Sample Lab",
+                "start_date": "2024",
+                "highlights": ["Built a benchmark."]
+            }],
+            "achievements": [{ "title": "Research prize" }],
+            "credentials": [{ "name": "Programming", "kind": "course" }]
+        }))
+        .unwrap();
+        let lines: Vec<_> = profile_lines(Some(&profile))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let text = lines.join("\n");
+        assert!(text.contains(
+            "Work experience\nResearch Engineer · Sample Lab\n2024\n• Built a benchmark."
+        ));
+        assert!(text.contains("Achievements\nResearch prize"));
+        assert!(text.contains("Credentials\nProgramming\nCourse"));
+        assert!(!text.contains("private@example.com"));
+    }
+
+    #[test]
+    fn evidence_shows_role_bullets_and_wraps_long_links() {
+        const LINK: &str = "https://example.com/研究者/説明/rust";
+        let entries = [EvidenceRow {
+            id: "evidence-id".into(),
+            category: "experience".into(),
+            claim: "Built a benchmark.".into(),
+            source: "resume:Sample Lab".into(),
+            details: Some(LINK.into()),
+            embedding: None,
+            created_at: "2025-01-01".into(),
+        }];
+        let mut lines = evidence_lines(&entries).into_iter();
+        assert_eq!(
+            lines.next().unwrap().to_string(),
+            "Work experience · resume:Sample Lab"
+        );
+        assert_eq!(lines.next().unwrap().to_string(), "Built a benchmark.");
+
+        let wrapped = wrap_document(vec![lines.next().unwrap()], 12);
+        assert!(wrapped.iter().all(|line| line.width() <= 12));
+        assert_eq!(
+            wrapped.iter().map(ToString::to_string).collect::<String>(),
+            LINK
+        );
+    }
+
+    #[test]
+    fn document_scroll_stops_at_the_last_visible_page() {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(24, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                let lines = (1..=8)
+                    .map(|number| Line::raw(format!("Record {number}")))
+                    .chain([Line::default()])
+                    .collect();
+                let view = draw_document(frame, frame.area(), " Profile ", lines, usize::MAX);
+                assert_eq!(view.last_offset, 4);
+                assert_eq!(view.page_step, 3);
+            })
+            .unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(rendered.contains("Record 5"));
+        assert!(rendered.contains("Record 8"));
+        assert!(!rendered.contains("Record 4"));
+    }
+
+    #[test]
+    fn integrations_show_next_actions_without_token_fragments() {
+        let mut config = AppConfig::default();
+        config.telegram.enabled = true;
+        config.telegram.bot_token = Some("tgtoken12345".into());
+        config.telegram.chat_id = Some(12345678);
+        config.drafting_llm.api_key = Some("llmkey12345".into());
+        let text = integration_lines(&config)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Telegram\nLinked\nIn chat, run /connect and select Telegram."));
+        assert!(text.contains("/mcp"));
+        assert!(!text.contains("tgto"));
+        assert!(!text.contains("llmk"));
+        assert!(!text.contains("12345678"));
+    }
 }
