@@ -9,6 +9,7 @@ pub mod profile;
 pub mod runtime;
 pub mod service;
 pub mod settings;
+mod terminal_ui;
 pub mod tui;
 
 use clap::{Parser, Subcommand};
@@ -91,6 +92,9 @@ pub enum Commands {
         /// Directory to initialize in (default: current directory / XDG defaults)
         #[arg(default_value = ".")]
         path: String,
+        /// Omit next-step instructions for the bundled launcher.
+        #[arg(long)]
+        quiet: bool,
     },
 
     /// Manage your profile and evidence bank

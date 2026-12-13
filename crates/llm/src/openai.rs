@@ -101,9 +101,11 @@ struct OaiChatRequest {
     response_format: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<Value>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct OaiMessage {
     role: String,
     content: String,
@@ -118,8 +120,15 @@ struct OaiChatResponse {
 
 #[derive(Deserialize)]
 struct OaiChoice {
-    message: OaiMessage,
+    message: OaiReply,
     finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OaiReply {
+    content: Option<String>,
+    reasoning: Option<Value>,
+    reasoning_details: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -181,45 +190,84 @@ impl LlmProvider for OpenAiProvider {
             })
         });
 
-        let oai_request = OaiChatRequest {
+        let mut oai_request = OaiChatRequest {
             model: self.config.model.clone(),
             messages,
             max_tokens: request.max_tokens.or(Some(self.config.max_tokens)),
             temperature: request.temperature.or(Some(self.config.temperature)),
             response_format,
             stop: request.stop,
+            reasoning: None,
         };
 
         debug!("Sending completion request to {}", url);
 
-        let mut req_builder = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .json(&oai_request);
+        let (model, usage, finish_reason, content) = loop {
+            let mut req_builder = self.client.post(&url).json(&oai_request);
+            if let Some(key) = &api_key {
+                req_builder = req_builder.bearer_auth(key);
+            }
+            let response = req_builder.send().await?;
+            if !response.status().is_success() {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                anyhow::bail!("OpenAI-compatible API error ({}): {}", status, body);
+            }
 
-        if let Some(key) = api_key {
-            req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
-        }
+            let completion: OaiChatResponse = response.json().await?;
+            let choice = completion
+                .choices
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("No choices in response"))?;
+            if let Some(content) = choice.message.content.filter(|s| !s.trim().is_empty()) {
+                break (
+                    completion.model,
+                    completion.usage,
+                    choice.finish_reason,
+                    content,
+                );
+            }
 
-        let response = req_builder.send().await?;
+            // OpenRouter reasoning can consume the entire output allowance before any answer.
+            let has_reasoning = choice
+                .message
+                .reasoning
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+                || choice
+                    .message
+                    .reasoning_details
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .is_some_and(|details| !details.is_empty());
+            if self.name().eq_ignore_ascii_case("openrouter")
+                && oai_request.reasoning.is_none()
+                && choice.finish_reason.as_deref() == Some("length")
+                && has_reasoning
+            {
+                debug!("Retrying an empty token-limited reply with lower reasoning effort");
+                oai_request.reasoning = Some(serde_json::json!({ "effort": "low" }));
+                continue;
+            }
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("OpenAI-compatible API error ({}): {}", status, body);
-        }
+            let reason = choice.finish_reason.as_deref().unwrap_or("unspecified");
+            if reason == "length" {
+                anyhow::bail!(
+                    "{} model {} reached its output limit before returning text. Increase the model's max_tokens or choose another model.",
+                    self.name(), self.config.model
+                );
+            }
+            anyhow::bail!(
+                "{} model {} returned no text (finish reason: {}). Retry or choose another model.",
+                self.name(),
+                self.config.model,
+                reason
+            );
+        };
 
-        let oai_response: OaiChatResponse = response.json().await?;
-
-        let choice = oai_response
-            .choices
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("No choices in response"))?;
-
-        let usage = oai_response
-            .usage
+        let usage = usage
             .map(|u| TokenUsage {
                 prompt_tokens: u.prompt_tokens,
                 completion_tokens: u.completion_tokens,
@@ -228,10 +276,10 @@ impl LlmProvider for OpenAiProvider {
             .unwrap_or_default();
 
         Ok(CompletionResponse {
-            content: choice.message.content,
-            model: oai_response.model,
+            content,
+            model,
             usage,
-            finish_reason: choice.finish_reason,
+            finish_reason,
         })
     }
 

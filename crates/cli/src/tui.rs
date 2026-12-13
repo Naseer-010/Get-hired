@@ -10,16 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs, Wrap};
+use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::{Frame, Terminal};
 
 use get_hired_core::profile::UserProfile;
@@ -31,12 +31,13 @@ use get_hired_store::models::{
 };
 use get_hired_store::repos::{
     AnswerBankRepo, ApplicationRepo, AuditRepo, ContactRepo, DossierRepo, DraftRepo, EvidenceRepo,
-    FollowupRepo, OpportunityRepo, ProfileRepo, SentMessageRepo,
+    FollowupRepo, LearningRepo, OpportunityRepo, ProfileRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
 use crate::config::{mask_secret, AppConfig};
 use crate::runtime;
+use crate::terminal_ui::{centered, surface, INK, MUTED, PANEL, SELECTION, SIGNAL, TEXT, WORDMARK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -50,16 +51,38 @@ enum Tab {
 }
 
 impl Tab {
-    fn titles() -> Vec<&'static str> {
-        vec![
-            "[1] Dashboard",
-            "[2] Opportunities",
-            "[3] Drafts",
-            "[4] Applications",
-            "[5] Profile",
-            "[6] Integrations",
-            "[7] Audit Log",
-        ]
+    const ALL: [Self; 7] = [
+        Self::Dashboard,
+        Self::Opportunities,
+        Self::DraftsTracking,
+        Self::Applications,
+        Self::ProfileEvidence,
+        Self::ConfigKeys,
+        Self::AuditLog,
+    ];
+
+    fn title(self) -> &'static str {
+        [
+            "Home",
+            "Opportunities",
+            "Drafts",
+            "Applications",
+            "Profile",
+            "Integrations",
+            "Audit",
+        ][self.index()]
+    }
+
+    fn command(self) -> &'static str {
+        [
+            "/home",
+            "/opportunities",
+            "/drafts",
+            "/applications",
+            "/profile",
+            "/integrations",
+            "/audit",
+        ][self.index()]
     }
 
     fn index(self) -> usize {
@@ -75,27 +98,11 @@ impl Tab {
     }
 
     fn next(self) -> Self {
-        match self {
-            Self::Dashboard => Self::Opportunities,
-            Self::Opportunities => Self::DraftsTracking,
-            Self::DraftsTracking => Self::Applications,
-            Self::Applications => Self::ProfileEvidence,
-            Self::ProfileEvidence => Self::ConfigKeys,
-            Self::ConfigKeys => Self::AuditLog,
-            Self::AuditLog => Self::Dashboard,
-        }
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
 
     fn prev(self) -> Self {
-        match self {
-            Self::Dashboard => Self::AuditLog,
-            Self::Opportunities => Self::Dashboard,
-            Self::DraftsTracking => Self::Opportunities,
-            Self::Applications => Self::DraftsTracking,
-            Self::ProfileEvidence => Self::Applications,
-            Self::ConfigKeys => Self::ProfileEvidence,
-            Self::AuditLog => Self::ConfigKeys,
-        }
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 }
 
@@ -120,7 +127,6 @@ struct TuiState {
     answer_bank: Vec<AnswerBankRow>,
     sent_messages: Vec<SentMessageRow>,
     followups: Vec<FollowupRow>,
-    stage_counts: Vec<(String, i64)>,
     opportunity_count: i64,
     audit: Vec<AuditLogRow>,
     status_msg: String,
@@ -136,7 +142,10 @@ impl TuiState {
         let answer_bank = AnswerBankRepo::all(db.pool()).await?;
         let sent_messages = SentMessageRepo::recent(db.pool(), 30).await?;
         let followups = FollowupRepo::recent(db.pool(), 30).await?;
-        let stage_counts = OpportunityRepo::count_by_stage(db.pool()).await?;
+        let paused = LearningRepo::state(db.pool(), "service:paused")
+            .await?
+            .as_deref()
+            == Some("true");
         let opportunity_count = OpportunityRepo::count_total(db.pool()).await?;
         let audit = AuditRepo::recent(db.pool(), 50).await?;
 
@@ -152,7 +161,7 @@ impl TuiState {
             selected_opp: 0,
             selected_draft: 0,
             selected_app: 0,
-            paused: false,
+            paused,
             profile,
             evidence,
             opportunities,
@@ -162,11 +171,9 @@ impl TuiState {
             answer_bank,
             sent_messages,
             followups,
-            stage_counts,
             opportunity_count,
             audit,
-            status_msg: "Ready • [Tab/1-7] tabs | [j/k] scroll | [a] approve | [c] manual complete | [x] skip | [p] pause | [r] refresh | [q] quit"
-                .to_string(),
+            status_msg: String::new(),
         })
     }
 
@@ -174,7 +181,6 @@ impl TuiState {
         match Self::load(db).await {
             Ok(fresh) => {
                 let tab = self.active_tab;
-                let paused = self.paused;
                 let sel_opp = self
                     .selected_opp
                     .min(fresh.opportunities.len().saturating_sub(1));
@@ -186,7 +192,6 @@ impl TuiState {
                     .min(fresh.applications.len().saturating_sub(1));
                 *self = fresh;
                 self.active_tab = tab;
-                self.paused = paused;
                 self.selected_opp = sel_opp;
                 self.selected_draft = sel_draft;
                 self.selected_app = sel_app;
@@ -251,18 +256,38 @@ pub async fn run_tui(config: &AppConfig, db: &Database, faux: bool) -> Result<()
     let (pipeline, _) = runtime::build_pipeline(config, db, faux, None).await?;
 
     enable_raw_mode()?;
+    let _screen = RestoreScreen;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+    event_loop(&mut terminal, config, db, &pipeline, &mut state, faux).await
+}
 
-    let res = event_loop(&mut terminal, config, db, &pipeline, &mut state).await;
+struct RestoreScreen;
 
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
+impl Drop for RestoreScreen {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+    }
+}
 
-    res
+#[derive(Default)]
+struct Palette {
+    query: String,
+    selected: usize,
+}
+
+impl Palette {
+    fn matches(&self) -> Vec<Tab> {
+        let query = self.query.to_lowercase();
+        Tab::ALL
+            .into_iter()
+            .filter(|tab| {
+                tab.command().contains(&query) || tab.title().to_lowercase().contains(&query)
+            })
+            .collect()
+    }
 }
 
 async fn event_loop(
@@ -271,13 +296,73 @@ async fn event_loop(
     db: &Database,
     pipeline: &Arc<Pipeline>,
     state: &mut TuiState,
+    faux: bool,
 ) -> Result<()> {
+    let mut palette: Option<Palette> = None;
     loop {
-        terminal.draw(|f| draw_ui(f, config, state))?;
+        terminal.draw(|f| {
+            draw_ui(f, config, state, faux);
+            if let Some(palette) = &palette {
+                draw_palette(f, palette);
+            }
+        })?;
 
         if event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
+                if key.kind == KeyEventKind::Release
+                    || (key.kind == KeyEventKind::Repeat
+                        && !matches!(
+                            key.code,
+                            KeyCode::Down
+                                | KeyCode::Up
+                                | KeyCode::PageUp
+                                | KeyCode::PageDown
+                                | KeyCode::Backspace
+                                | KeyCode::Char('j' | 'k')
+                        ))
+                {
+                    continue;
+                }
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                if ctrl && key.code == KeyCode::Char('c') {
+                    return Ok(());
+                }
+                if let Some(menu) = palette.as_mut() {
+                    match key.code {
+                        KeyCode::Esc => palette = None,
+                        KeyCode::Enter => {
+                            if let Some(tab) = menu.matches().get(menu.selected) {
+                                state.active_tab = *tab;
+                                state.scroll = 0;
+                                palette = None;
+                            }
+                        }
+                        KeyCode::Up => menu.selected = menu.selected.saturating_sub(1),
+                        KeyCode::Down => {
+                            menu.selected =
+                                (menu.selected + 1).min(menu.matches().len().saturating_sub(1))
+                        }
+                        KeyCode::Backspace => {
+                            menu.query.pop();
+                            menu.selected = 0;
+                        }
+                        KeyCode::Char(ch)
+                            if !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            menu.query.push(ch);
+                            menu.selected = 0;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if (ctrl && key.code == KeyCode::Char('p')) || key.code == KeyCode::Char('/') {
+                    palette = Some(Palette::default());
+                    continue;
+                }
+                if ctrl || key.modifiers.contains(KeyModifiers::ALT) {
                     continue;
                 }
                 match key.code {
@@ -290,44 +375,50 @@ async fn event_loop(
                         state.active_tab = state.active_tab.prev();
                         state.scroll = 0;
                     }
-                    KeyCode::Char('1') => {
-                        state.active_tab = Tab::Dashboard;
+                    KeyCode::Char(digit @ '1'..='7') => {
+                        state.active_tab = Tab::ALL[(digit as u8 - b'1') as usize];
                         state.scroll = 0;
                     }
-                    KeyCode::Char('2') => {
-                        state.active_tab = Tab::Opportunities;
-                        state.scroll = 0;
+                    KeyCode::PageDown => {
+                        state.scroll = state
+                            .scroll
+                            .saturating_add(4)
+                            .min(state.audit.len().max(state.evidence.len()).max(32))
                     }
-                    KeyCode::Char('3') => {
-                        state.active_tab = Tab::DraftsTracking;
-                        state.scroll = 0;
-                    }
-                    KeyCode::Char('4') => {
-                        state.active_tab = Tab::Applications;
-                        state.scroll = 0;
-                    }
-                    KeyCode::Char('5') => {
-                        state.active_tab = Tab::ProfileEvidence;
-                        state.scroll = 0;
-                    }
-                    KeyCode::Char('6') => {
-                        state.active_tab = Tab::ConfigKeys;
-                        state.scroll = 0;
-                    }
-                    KeyCode::Char('7') => {
-                        state.active_tab = Tab::AuditLog;
-                        state.scroll = 0;
-                    }
+                    KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(4),
                     KeyCode::Down | KeyCode::Char('j') => match state.active_tab {
-                        Tab::Opportunities => state.move_opp_selection(db, 1).await,
-                        Tab::DraftsTracking => state.move_draft_selection(1),
-                        Tab::Applications => state.move_app_selection(1),
-                        _ => state.scroll = state.scroll.saturating_add(1),
+                        Tab::Opportunities => {
+                            state.move_opp_selection(db, 1).await;
+                            state.scroll = 0;
+                        }
+                        Tab::DraftsTracking => {
+                            state.move_draft_selection(1);
+                            state.scroll = 0;
+                        }
+                        Tab::Applications => {
+                            state.move_app_selection(1);
+                            state.scroll = 0;
+                        }
+                        _ => {
+                            state.scroll = state
+                                .scroll
+                                .saturating_add(1)
+                                .min(state.audit.len().max(state.evidence.len()))
+                        }
                     },
                     KeyCode::Up | KeyCode::Char('k') => match state.active_tab {
-                        Tab::Opportunities => state.move_opp_selection(db, -1).await,
-                        Tab::DraftsTracking => state.move_draft_selection(-1),
-                        Tab::Applications => state.move_app_selection(-1),
+                        Tab::Opportunities => {
+                            state.move_opp_selection(db, -1).await;
+                            state.scroll = 0;
+                        }
+                        Tab::DraftsTracking => {
+                            state.move_draft_selection(-1);
+                            state.scroll = 0;
+                        }
+                        Tab::Applications => {
+                            state.move_app_selection(-1);
+                            state.scroll = 0;
+                        }
                         _ => state.scroll = state.scroll.saturating_sub(1),
                     },
                     KeyCode::Char('a') if state.active_tab == Tab::DraftsTracking => {
@@ -426,226 +517,223 @@ async fn event_loop(
     }
 }
 
-fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(10),
-            Constraint::Length(3),
-        ])
-        .split(f.area());
-
-    let titles: Vec<Line> = Tab::titles()
-        .iter()
-        .map(|t| Line::from(Span::styled(*t, Style::default().fg(Color::Gray))))
-        .collect();
-
-    let tabs = Tabs::new(titles)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" get-hired • Agentic Job Harness "),
-        )
-        .select(state.active_tab.index())
-        .highlight_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+fn draw_ui(f: &mut Frame, config: &AppConfig, state: &TuiState, faux: bool) {
+    let area = f.area();
+    f.render_widget(
+        Block::default().style(Style::default().bg(INK).fg(TEXT)),
+        area,
+    );
+    if area.width < 36 || area.height < 12 {
+        f.render_widget(
+            Paragraph::new("Resize to at least 36 × 12.\nPress q to exit.")
+                .wrap(Wrap { trim: true })
+                .style(Style::default().fg(TEXT)),
+            area,
         );
-    f.render_widget(tabs, chunks[0]);
-
-    match state.active_tab {
-        Tab::Dashboard => draw_dashboard(f, chunks[1], config, state),
-        Tab::Opportunities => draw_opportunities(f, chunks[1], state),
-        Tab::DraftsTracking => draw_drafts_tracking(f, chunks[1], state),
-        Tab::Applications => draw_applications(f, chunks[1], state),
-        Tab::ProfileEvidence => draw_profile_evidence(f, chunks[1], state),
-        Tab::ConfigKeys => draw_config_keys(f, chunks[1], config),
-        Tab::AuditLog => draw_audit_log(f, chunks[1], state),
+        return;
+    }
+    let area = area.inner(Margin {
+        horizontal: 2,
+        vertical: 0,
+    });
+    let [header, content, status, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let mode = if faux {
+        "OFFLINE DEMO"
+    } else if config.dry_run || config.safety.dry_run {
+        "DRY RUN"
+    } else {
+        "LIVE · APPROVAL REQUIRED"
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "Get Hired",
+                Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  /  {}   ·   {mode}", state.active_tab.title()),
+                Style::default().fg(MUTED),
+            ),
+        ])),
+        header,
+    );
+    if header.height >= 2 {
+        let mut tabs = Vec::new();
+        let show_all = header.width >= 91;
+        for tab in Tab::ALL {
+            let label = if show_all {
+                tab.title()
+            } else if tab == state.active_tab {
+                tab.title()
+            } else {
+                ""
+            };
+            let style = if tab == state.active_tab {
+                Style::default().bg(SELECTION).fg(SIGNAL)
+            } else {
+                Style::default().fg(MUTED)
+            };
+            tabs.push(Span::styled(
+                if label.is_empty() {
+                    format!(" {} ", tab.index() + 1)
+                } else {
+                    format!(" {} {label} ", tab.index() + 1)
+                },
+                style,
+            ));
+            tabs.push(Span::raw(" "));
+        }
+        f.render_widget(
+            Paragraph::new(Line::from(tabs)),
+            Rect::new(header.x, header.y + 1, header.width, 1),
+        );
     }
 
-    let footer = Paragraph::new(state.status_msg.as_str())
-        .style(Style::default().fg(Color::DarkGray))
-        .block(Block::default().borders(Borders::ALL).title(" Controls "));
-    f.render_widget(footer, chunks[2]);
+    match state.active_tab {
+        Tab::Dashboard => draw_dashboard(f, content, state),
+        Tab::Opportunities => draw_opportunities(f, content, state),
+        Tab::DraftsTracking => draw_drafts_tracking(f, content, state),
+        Tab::Applications => draw_applications(f, content, state),
+        Tab::ProfileEvidence => draw_profile_evidence(f, content, state),
+        Tab::ConfigKeys => draw_config_keys(f, content, config),
+        Tab::AuditLog => draw_audit_log(f, content, state),
+    }
+    let actions = match state.active_tab {
+        Tab::DraftsTracking => "↑↓ select  PgUp/PgDn read  a approve  x skip",
+        Tab::Applications => "↑↓ select  PgUp/PgDn read  a approve  x skip  c complete",
+        Tab::Opportunities => "↑↓ select  PgUp/PgDn read details",
+        _ => "r refresh  p pause/resume",
+    };
+    f.render_widget(
+        Paragraph::new(if state.status_msg.is_empty() {
+            actions
+        } else {
+            &state.status_msg
+        })
+        .style(Style::default().fg(MUTED)),
+        status,
+    );
+    let navigation = if footer.width >= 57 {
+        " Tab switch view  / or Ctrl+P commands  q exit "
+    } else {
+        " Tab views  / commands  q exit "
+    };
+    f.render_widget(
+        Paragraph::new(navigation).style(Style::default().fg(SIGNAL).bg(PANEL)),
+        footer,
+    );
 }
 
-fn draw_dashboard(f: &mut Frame, area: Rect, config: &AppConfig, state: &TuiState) {
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(area);
-
-    let mode_str = if config.dry_run {
-        "DRY-RUN (Safe)"
-    } else {
-        "LIVE"
-    };
-    let profile_name = state
-        .profile
-        .as_ref()
-        .map(|p| p.name.as_str())
-        .unwrap_or("(not ingested yet)");
-
-    let stages_summary = if state.stage_counts.is_empty() {
-        "none".to_string()
-    } else {
-        state
-            .stage_counts
-            .iter()
-            .map(|(s, c)| format!("{}:{}", s, c))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    };
-
-    let pending_drafts = state
+fn draw_dashboard(f: &mut Frame, area: Rect, state: &TuiState) {
+    let pending = state
         .drafts
         .iter()
-        .filter(|d| d.status == "pending_approval")
+        .filter(|draft| draft.status == "pending_approval")
         .count();
-    let replies = state
-        .sent_messages
-        .iter()
-        .filter(|m| m.reply_detected)
-        .count();
-    let pending_apps = state
-        .applications
-        .iter()
-        .filter(|a| a.status == "pending_approval")
-        .count();
-    let submitted_apps = state
-        .applications
-        .iter()
-        .filter(|a| a.status == "submitted")
-        .count();
-
-    let overview_lines = vec![
-        Line::from(vec![
-            Span::styled("Mode:            ", Style::default().fg(Color::Gray)),
-            Span::styled(
-                mode_str,
-                Style::default()
-                    .fg(if config.dry_run {
-                        Color::Yellow
-                    } else {
-                        Color::Green
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  |  "),
-            Span::styled(
-                if state.paused { "PAUSED" } else { "ACTIVE" },
-                Style::default()
-                    .fg(if state.paused {
-                        Color::Red
-                    } else {
-                        Color::Green
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(format!("Profile:         {}", profile_name)),
-        Line::from(format!("Evidence Bank:   {} entries", state.evidence.len())),
-        Line::from(format!(
-            "Opportunities:   {} total ({})",
-            state.opportunity_count, stages_summary
-        )),
-        Line::from(format!(
-            "Outreach:        {} drafts ({} pending) | {} sent | {} replies",
-            state.drafts.len(),
-            pending_drafts,
-            state.sent_messages.len(),
-            replies
-        )),
-        Line::from(format!(
-            "Applications:    {} total ({} pending, {} submitted) | {} answers",
-            state.applications.len(),
-            pending_apps,
-            submitted_apps,
-            state.answer_bank.len()
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Enabled Discovery Sources",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            "  YC Directory: {} | HN Who is Hiring: {}",
-            config.sources.yc_enabled, config.sources.hn_enabled
-        )),
-        Line::from(format!(
-            "  ATS Boards:   GH({}) Lever({}) Ashby({}) Workable({})",
-            config.sources.greenhouse_boards.len(),
-            config.sources.lever_companies.len(),
-            config.sources.ashby_boards.len(),
-            config.sources.workable_accounts.len()
-        )),
-        Line::from(format!(
-            "  RSS Feeds:    {}",
-            config.sources.rss_feeds.len()
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Build Roadmap Status",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from("  [x] Goal 1: Core, LLM + Faux, SQLite, Profile & Evidence"),
-        Line::from("  [x] Goal 2: YC/HN/ATS/RSS Sources, Scoring, Dossier, Telegram Digest"),
-        Line::from("  [x] Goal 3: Drafting, Approval Gate, Gmail Send, Follow-ups & Replies"),
-        Line::from("  [x] Goal 4: Browser Auto-Apply (Greenhouse, Lever, Ashby)"),
-        Line::from("  [x] Goal 5: Plugin API Freeze & MCP Support"),
-    ];
-
-    let left = Paragraph::new(overview_lines)
-        .block(Block::default().borders(Borders::ALL).title(" Overview "))
-        .wrap(Wrap { trim: false });
-    f.render_widget(left, cols[0]);
-
-    let opp_rows: Vec<Row> = state
-        .opportunities
-        .iter()
-        .take(15)
-        .map(|o| {
-            Row::new(vec![
-                Cell::from(o.stage.clone()),
-                Cell::from(o.company.clone()),
-                Cell::from(o.title.clone()),
-                Cell::from(
-                    o.score
-                        .map(|s| format!("{:.0}%", s * 100.0))
-                        .unwrap_or_else(|| "-".to_string()),
-                ),
-            ])
-        })
-        .collect();
-
-    let table = Table::new(
-        opp_rows,
-        [
-            Constraint::Length(14),
-            Constraint::Length(16),
-            Constraint::Min(16),
-            Constraint::Length(6),
-        ],
-    )
-    .header(
-        Row::new(vec!["Stage", "Company", "Title", "Score"]).style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-    )
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" Recent Opportunities "),
+    let (title, profile) = (
+        if state.paused {
+            "BACKGROUND WORK PAUSED"
+        } else {
+            "CAREER WORKSPACE"
+        },
+        state
+            .profile
+            .as_ref()
+            .map(|profile| profile.name.as_str())
+            .unwrap_or("No profile loaded"),
     );
-    f.render_widget(table, cols[1]);
+    let accent = Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(MUTED);
+    let mut lines = Vec::new();
+    if area.width >= 44 && area.height >= 16 {
+        lines.extend(WORDMARK.iter().map(|line| Line::styled(*line, accent)));
+        lines.push(Line::raw(""));
+    }
+    lines.push(Line::styled(title, accent));
+    lines.push(Line::styled(
+        format!("{profile}  ·  {} evidence entries", state.evidence.len()),
+        dim,
+    ));
+    lines.push(Line::raw(""));
+    lines.push(Line::from(format!(
+        "{} opportunities    {} drafts pending    {} applications",
+        state.opportunity_count,
+        pending,
+        state.applications.len()
+    )));
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "/opportunities   /drafts   /applications",
+        accent,
+    ));
+    lines.push(Line::styled(
+        "Use get-hired chat to run a search or change settings.",
+        dim,
+    ));
+    let padding = area.height.saturating_sub(lines.len() as u16) / 2;
+    let center = Rect::new(area.x, area.y + padding, area.width, area.height - padding);
+    f.render_widget(centered(lines).wrap(Wrap { trim: true }), center);
+}
+
+fn draw_palette(f: &mut Frame, palette: &Palette) {
+    let area = f.area();
+    let (width, height) = (area.width.min(63), area.height.min(12));
+    let bounds = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 3,
+        width,
+        height,
+    );
+    let mut lines = vec![
+        Line::styled(
+            format!(
+                " › {}",
+                if palette.query.is_empty() {
+                    "Filter commands"
+                } else {
+                    &palette.query
+                }
+            ),
+            Style::default().fg(SIGNAL),
+        ),
+        Line::raw(""),
+    ];
+    let results = palette.matches();
+    let capacity = height.saturating_sub(5) as usize;
+    let offset = palette.selected.saturating_sub(capacity.saturating_sub(1));
+    for (index, tab) in results.iter().enumerate().skip(offset).take(capacity) {
+        let style = if palette.selected == index {
+            Style::default().fg(TEXT).bg(SELECTION)
+        } else {
+            Style::default().fg(MUTED)
+        };
+        lines.push(Line::styled(
+            format!(" {:<16} {}", tab.command(), tab.title()),
+            style,
+        ));
+    }
+    if results.is_empty() {
+        lines.push(Line::styled(
+            " No matching views",
+            Style::default().fg(MUTED),
+        ));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        " ↑↓ select    Enter open    Esc close",
+        Style::default().fg(MUTED),
+    ));
+    f.render_widget(Clear, bounds);
+    f.render_widget(
+        Paragraph::new(lines).block(surface(" Command palette ")),
+        bounds,
+    );
 }
 
 fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
@@ -658,9 +746,14 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
         .opportunities
         .iter()
         .enumerate()
+        .skip(
+            state
+                .selected_opp
+                .saturating_sub(rows[0].height.saturating_sub(3) as usize),
+        )
         .map(|(i, o)| {
             let style = if i == state.selected_opp {
-                Style::default().bg(Color::DarkGray).fg(Color::White)
+                Style::default().bg(SELECTION).fg(TEXT)
             } else {
                 Style::default()
             };
@@ -682,21 +775,18 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
     let table = Table::new(
         opp_rows,
         [
-            Constraint::Length(16),
-            Constraint::Length(7),
-            Constraint::Length(14),
-            Constraint::Length(18),
-            Constraint::Min(20),
+            Constraint::Fill(3),
+            Constraint::Length(5),
+            Constraint::Fill(2),
+            Constraint::Fill(3),
+            Constraint::Fill(7),
         ],
     )
     .header(
-        Row::new(vec!["Stage", "Score", "Source", "Company", "Title"]).style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Row::new(vec!["Stage", "Score", "Source", "Company", "Title"])
+            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL).title(format!(
+    .block(surface(format!(
         " Opportunities ({}, use j/k to inspect) ",
         state.opportunities.len()
     )));
@@ -706,9 +796,7 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
         let mut lines = vec![
             Line::from(Span::styled(
                 format!("{} — {}", opp.company, opp.title),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
             )),
             Line::from(format!("URL: {}", opp.url.as_deref().unwrap_or("(none)"))),
             Line::from(format!(
@@ -774,11 +862,8 @@ fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
     };
 
     let detail = Paragraph::new(detail_lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Opportunity & Dossier Inspector "),
-        )
+        .scroll((state.scroll.min(u16::MAX as usize) as u16, 0))
+        .block(surface(" Role details "))
         .wrap(Wrap { trim: false });
     f.render_widget(detail, rows[1]);
 }
@@ -793,9 +878,14 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
         .drafts
         .iter()
         .enumerate()
+        .skip(
+            state
+                .selected_draft
+                .saturating_sub(rows[0].height.saturating_sub(3) as usize),
+        )
         .map(|(i, d)| {
             let style = if i == state.selected_draft {
-                Style::default().bg(Color::DarkGray).fg(Color::White)
+                Style::default().bg(SELECTION).fg(TEXT)
             } else {
                 Style::default()
             };
@@ -812,21 +902,18 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
     let draft_table = Table::new(
         draft_rows,
         [
-            Constraint::Length(17),
-            Constraint::Length(10),
-            Constraint::Length(28),
-            Constraint::Min(20),
+            Constraint::Fill(3),
+            Constraint::Fill(2),
+            Constraint::Fill(6),
+            Constraint::Fill(4),
         ],
     )
     .header(
-        Row::new(vec!["Status", "Channel", "Subject", "Hook"]).style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Row::new(vec!["Status", "Channel", "Subject", "Hook"])
+            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL).title(format!(
-        " Outreach Drafts ({}, [a]=Approve & Send, [x]=Skip) ",
+    .block(surface(format!(
+        " Outreach drafts ({}) ",
         state.drafts.len()
     )));
     f.render_widget(draft_table, rows[0]);
@@ -837,20 +924,19 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
         .split(rows[1]);
 
     let preview_lines = if let Some(d) = state.drafts.get(state.selected_draft) {
-        vec![
+        let mut lines = vec![
             Line::from(Span::styled(
                 format!("Draft {} [{}]", d.id, d.status),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
             )),
             Line::from(format!(
                 "Subject: {}",
                 d.subject.as_deref().unwrap_or("(none)")
             )),
             Line::from(""),
-            Line::from(d.body.clone()),
-        ]
+        ];
+        lines.extend(d.body.lines().map(Line::raw));
+        lines
     } else {
         vec![Line::from(
             "No drafts yet. Run `get-hired run --stages discover,score,research,draft --faux`.",
@@ -858,7 +944,8 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
     };
 
     let preview = Paragraph::new(preview_lines)
-        .block(Block::default().borders(Borders::ALL).title(" Draft Body "))
+        .scroll((state.scroll.min(u16::MAX as usize) as u16, 0))
+        .block(surface(" Draft preview "))
         .wrap(Wrap { trim: false });
     f.render_widget(preview, bottom[0]);
 
@@ -868,9 +955,7 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
             state.sent_messages.len(),
             state.followups.len()
         ),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
     ))];
     for m in state.sent_messages.iter().take(6) {
         let reply_badge = if m.reply_detected {
@@ -896,11 +981,7 @@ fn draw_drafts_tracking(f: &mut Frame, area: Rect, state: &TuiState) {
     }
 
     let tracker = Paragraph::new(track_lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Reply & Follow-up Tracking "),
-        )
+        .block(surface(" Reply & Follow-up Tracking "))
         .wrap(Wrap { trim: false });
     f.render_widget(tracker, bottom[1]);
 }
@@ -915,9 +996,14 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
         .applications
         .iter()
         .enumerate()
+        .skip(
+            state
+                .selected_app
+                .saturating_sub(rows[0].height.saturating_sub(3) as usize),
+        )
         .map(|(i, app)| {
             let style = if i == state.selected_app {
-                Style::default().bg(Color::DarkGray).fg(Color::White)
+                Style::default().bg(SELECTION).fg(TEXT)
             } else {
                 Style::default()
             };
@@ -926,9 +1012,7 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
                 .iter()
                 .find(|o| o.id == app.opportunity_id)
                 .map(|o| format!("{} @ {}", o.title, o.company))
-                .unwrap_or_else(|| {
-                    app.opportunity_id[..8.min(app.opportunity_id.len())].to_string()
-                });
+                .unwrap_or_else(|| app.opportunity_id.chars().take(8).collect());
             Row::new(vec![
                 Cell::from(app.status.clone()),
                 Cell::from(app.platform.clone()),
@@ -946,21 +1030,18 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
     let app_table = Table::new(
         app_rows,
         [
-            Constraint::Length(17),
-            Constraint::Length(12),
-            Constraint::Length(28),
-            Constraint::Min(20),
+            Constraint::Fill(3),
+            Constraint::Fill(2),
+            Constraint::Fill(6),
+            Constraint::Fill(4),
         ],
     )
     .header(
-        Row::new(vec!["Status", "Platform", "Role & Company", "Screenshot"]).style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Row::new(vec!["Status", "Platform", "Role & Company", "Screenshot"])
+            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL).title(format!(
-        " ATS Applications ({}, [a]=Approve & Submit, [c]=Complete, [x]=Skip) ",
+    .block(surface(format!(
+        " Applications ({}) ",
         state.applications.len()
     )));
     f.render_widget(app_table, rows[0]);
@@ -974,9 +1055,7 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
         let mut lines = vec![
             Line::from(Span::styled(
                 format!("App {} [{} | {}]", app.id, app.platform, app.status),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
             )),
             Line::from(format!(
                 "Screenshot: {}",
@@ -999,19 +1078,14 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
     };
 
     let detail = Paragraph::new(detail_lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Filled Form & Screenshot "),
-        )
+        .scroll((state.scroll.min(u16::MAX as usize) as u16, 0))
+        .block(surface(" Filled Form & Screenshot "))
         .wrap(Wrap { trim: false });
     f.render_widget(detail, bottom[0]);
 
     let mut bank_lines = vec![Line::from(Span::styled(
         format!("Saved Answer Bank ({} entries)", state.answer_bank.len()),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
     ))];
     if state.answer_bank.is_empty() {
         bank_lines.push(Line::from(
@@ -1031,11 +1105,7 @@ fn draw_applications(f: &mut Frame, area: Rect, state: &TuiState) {
         }
     }
     let bank = Paragraph::new(bank_lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Answer Bank (Sensitive & Custom Qs) "),
-        )
+        .block(surface(" Answer Bank (Sensitive & Custom Qs) "))
         .wrap(Wrap { trim: false });
     f.render_widget(bank, bottom[1]);
 }
@@ -1071,11 +1141,7 @@ fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
     };
 
     let top = Paragraph::new(profile_text)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" User Profile "),
-        )
+        .block(surface(" User Profile "))
         .wrap(Wrap { trim: false });
     f.render_widget(top, rows[0]);
 
@@ -1104,13 +1170,10 @@ fn draw_profile_evidence(f: &mut Frame, area: Rect, state: &TuiState) {
         ],
     )
     .header(
-        Row::new(vec!["Category", "Claim", "Source", "Emb"]).style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Row::new(vec!["Category", "Claim", "Source", "Emb"])
+            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL).title(format!(
+    .block(surface(format!(
         " Evidence Bank ({} entries, offset {}) ",
         state.evidence.len(),
         state.scroll
@@ -1122,9 +1185,7 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
     let lines = vec![
         Line::from(Span::styled(
             "Scoring LLM (cheap/fast filter) & Drafting LLM (strong writer)",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!(
             "  Scoring:   {} / {} (key: {})",
@@ -1147,9 +1208,7 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
         Line::from(""),
         Line::from(Span::styled(
             "Telegram Channel",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!(
             "  Enabled:   {} | Bot Token: {} | Chat ID: {}",
@@ -1164,9 +1223,7 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
         Line::from(""),
         Line::from(Span::styled(
             "Gmail OAuth2",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!(
             "  Enabled:       {} | Sender: {}",
@@ -1184,9 +1241,7 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
         Line::from(""),
         Line::from(Span::styled(
             "Cron Schedule & Safety",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!(
             "  Discover Cron: {}",
@@ -1207,9 +1262,7 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
         Line::from(""),
         Line::from(Span::styled(
             "Browser Auto-Apply (Single Chromium Sidecar)",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!(
             "  Enabled:         {} | Headless: {}",
@@ -1230,9 +1283,7 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
         Line::from(""),
         Line::from(Span::styled(
             "Plugin API & MCP Support (rmcp)",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!(
             "  Plugin API:      v{} (protocol {})",
@@ -1248,11 +1299,9 @@ fn draw_config_keys(f: &mut Frame, area: Rect, config: &AppConfig) {
     ];
 
     let widget = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" BYO API Keys, Telegram, Gmail, Apply, MCP & Schedule "),
-        )
+        .block(surface(
+            " BYO API Keys, Telegram, Gmail, Apply, MCP & Schedule ",
+        ))
         .wrap(Wrap { trim: false });
     f.render_widget(widget, area);
 }
@@ -1282,13 +1331,10 @@ fn draw_audit_log(f: &mut Frame, area: Rect, state: &TuiState) {
         ],
     )
     .header(
-        Row::new(vec!["Timestamp", "Event", "Opportunity", "Data"]).style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Row::new(vec!["Timestamp", "Event", "Opportunity", "Data"])
+            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
     )
-    .block(Block::default().borders(Borders::ALL).title(format!(
+    .block(surface(format!(
         " Audit Log ({} entries, offset {}) ",
         state.audit.len(),
         state.scroll

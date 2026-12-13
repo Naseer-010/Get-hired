@@ -256,7 +256,7 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
-        Commands::Init { path } => cmd_init(&path, cfg_path, &config).await,
+        Commands::Init { path, quiet } => cmd_init(&path, cfg_path, &config, quiet).await,
         Commands::Profile { action } => cmd_profile(action, &config).await,
         Commands::Sources { action } => cmd_sources(action, cfg_path, &mut config).await,
         Commands::Serve { foreground, faux } => {
@@ -291,7 +291,12 @@ async fn main() -> Result<()> {
 }
 
 /// Initialize a new get-hired workspace.
-async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Result<()> {
+async fn cmd_init(
+    path: &str,
+    cli_cfg: Option<&str>,
+    config: &AppConfig,
+    quiet: bool,
+) -> Result<()> {
     let mut cfg = config.clone();
     let config_path = if path == "." {
         AppConfig::resolve_config_path(cli_cfg)
@@ -333,6 +338,9 @@ async fn cmd_init(path: &str, cli_cfg: Option<&str>, config: &AppConfig) -> Resu
         info!("Created sample profile at {}", profile_path.display());
     }
 
+    if quiet {
+        return Ok(());
+    }
     println!("\nget-hired workspace initialized!");
     println!("\nNext steps:");
     println!("  1. Edit your profile:   {}", profile_path.display());

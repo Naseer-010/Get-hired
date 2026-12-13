@@ -482,9 +482,14 @@ pub async fn setup_with_prompt(
     section: Option<&str>,
     p: &mut dyn Prompter,
 ) -> Result<()> {
-    println!("\nget-hired setup\nConfigure your own career agent. Enter keeps a value; '-' clears optional fields; /cancel stops.\nSetup does not send outreach or submit applications. Telegram linking sends a connection confirmation.\n");
+    println!();
+    crate::terminal_ui::write_setup_heading(&mut io::stdout(), "Get Hired / Setup")?;
+    println!("  Enter  keep the suggested value\n  -      clear an optional field\n  /cancel  exit with completed sections saved\n");
     let section = match section {
-        Some("menu") => p.ask("Settings: 1 Models, 2 Profile, 3 Sources, 4 Schedule, 5 Safety, 6 Monitoring, 7 Telegram, 8 Gmail, 9 All", Some("1"))?,
+        Some("menu") => {
+            println!("  1 Models       2 Profile      3 Sources\n  4 Schedule     5 Safety       6 Monitoring\n  7 Telegram     8 Gmail        9 All sections\n");
+            p.ask("Section", Some("1"))?
+        }
         Some(section) => section.to_string(),
         None => "all".to_string(),
     };
@@ -501,7 +506,25 @@ pub async fn setup_with_prompt(
         "9" | "all" => vec!["models", "profile", "sources", "monitoring", "schedule", "safety", "gmail", "telegram"],
         other => anyhow::bail!("Unknown setup section {other}. Use models, profile, sources, schedule, safety, monitoring, gmail, or telegram."),
     };
-    for section in sections {
+    for (index, section) in sections.iter().copied().enumerate() {
+        let title = match section {
+            "models" => "Models",
+            "profile" => "Profile",
+            "sources" => "Discovery sources",
+            "schedule" => "Schedule",
+            "safety" => "Safety",
+            "monitoring" => "Profile monitoring",
+            "gmail" => "Gmail (optional)",
+            "telegram" => "Telegram (optional)",
+            _ => unreachable!(),
+        };
+        println!();
+        let heading = if sections.len() > 1 {
+            format!("{} of {}  {title}", index + 1, sections.len())
+        } else {
+            title.to_string()
+        };
+        crate::terminal_ui::write_setup_heading(&mut io::stdout(), &heading)?;
         match section {
             "models" => setup_models(config, path, p).await?,
             "profile" => setup_profile(config, path, p).await?,
@@ -519,12 +542,12 @@ pub async fn setup_with_prompt(
             _ => unreachable!(),
         }
     }
-    println!("\nSetup saved at {}. Start with chat, run --faux, or serve --foreground. Live sends still require approval.",path.display());
+    println!("\nSettings saved to {}", path.display());
     Ok(())
 }
 
 async fn setup_gmail(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("\nGmail (optional)\nCreate a Google Desktop OAuth client with Gmail API access. Credentials stay in your protected config. This does not send email.");
+    println!("Create a Google Desktop OAuth client with Gmail API access. Credentials stay in your protected config.");
     if !ask_bool(
         p,
         "Configure Gmail email delivery and reply tracking now?",
@@ -729,12 +752,11 @@ async fn configure_model(
     Ok(())
 }
 async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("\nModels\n1 Local Ollama  2 Hosted/API endpoint  3 Offline demo\nThe harness calls the selected model API directly.");
+    println!("  1  Local Ollama\n  2  Hosted API\n  3  Offline demo\n");
     let default = match config.drafting_llm.provider.as_str() {
         "faux" => "3",
         "ollama" => "1",
-        _ if config.drafting_llm.api_key.is_some() => "2",
-        _ => "1",
+        _ => "2",
     };
     let selection = p.ask("Model setup", Some(default))?;
     let provider = match selection.to_ascii_lowercase().as_str() {
@@ -844,124 +866,156 @@ pub async fn choose_model(
 async fn setup_profile(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
     let db = Database::new(&config.database_path).await?;
     let existing = ProfileRepo::load(db.pool()).await?;
-    println!("\nProfile\nUse factual, source-backed descriptions. The profile stays on this machine; unstructured resume parsing uses your configured drafting endpoint.");
-    let selection = p.ask(
-        "1 Guided profile, 2 Import resume/profile file, 3 Keep existing",
-        Some(if existing.is_some() { "3" } else { "1" }),
-    )?;
-    let mut profile = match selection.as_str() {
-        "3" | "keep" => {
-            existing.context("No profile exists yet; choose guided profile or import a file")?
+    let (mut profile, keep) = loop {
+        println!("  1  Enter profile manually\n  2  Import a resume or profile file");
+        if existing.is_some() {
+            println!("  3  Keep existing profile");
         }
-        "2" | "import" => {
-            let file = p.ask("Resume/profile path (JSON/TOML/MD/TXT/PDF/DOCX)", None)?;
-            let provider = get_hired_llm::build_provider(&config.drafting_llm)?;
-            crate::profile::ingest_profile(&file, &db, Some(provider.as_ref()), None).await?
-        }
-        "1" | "guided" => {
-            let mut profile = existing.clone().unwrap_or_else(|| UserProfile::new("", ""));
-            profile.name = p.ask("Full name", Some(&profile.name))?;
-            profile.email = p.ask("Contact email", Some(&profile.email))?;
-            anyhow::ensure!(
-                !profile.name.trim().is_empty() && profile.email.contains('@'),
-                "Enter your real name and a valid contact email"
-            );
-            profile.headline = ask_optional(
-                p,
-                "Professional headline (optional)",
-                profile.headline.as_deref(),
-            )?;
-            profile.summary =
-                ask_optional(p, "Career summary (facts only)", profile.summary.as_deref())?;
-            profile.location = ask_optional(p, "Current location", profile.location.as_deref())?;
-            profile.phone = ask_optional(p, "Phone (optional)", profile.phone.as_deref())?;
-            profile.github = ask_optional(
-                p,
-                "GitHub username or URL (optional)",
-                profile.github.as_deref(),
-            )?;
-            profile.website = ask_optional(
-                p,
-                "Website/portfolio URL (optional)",
-                profile.website.as_deref(),
-            )?;
-            profile.linkedin =
-                ask_optional(p, "LinkedIn URL (optional)", profile.linkedin.as_deref())?;
-            profile.twitter =
-                ask_optional(p, "X/Twitter URL (optional)", profile.twitter.as_deref())?;
-            profile.skills = ask_list(
-                p,
-                "Skills you can demonstrate (comma-separated)",
-                &profile.skills,
-            )?;
-            if ask_bool(p, "Add or replace work experience entries?", false)? {
-                profile.experiences.clear();
-                while ask_bool(p, "Add a work experience?", profile.experiences.is_empty())? {
-                    anyhow::ensure!(
+        println!("  4  Skip for now\n");
+        let selection = p.ask(
+            "Profile setup",
+            Some(if existing.is_some() { "3" } else { "1" }),
+        )?;
+        match selection.as_str() {
+            "4" | "skip" => return Ok(()),
+            "3" | "keep" => {
+                if let Some(profile) = existing.clone() {
+                    break (profile, true);
+                }
+                eprintln!("No saved profile yet. Enter your details or import a file.");
+            }
+            "2" | "import" => {
+                println!("PDF, DOCX, Markdown, and text imports send extracted text to {} ({}). JSON and TOML are read locally.",
+                config.drafting_llm.provider, config.drafting_llm.model);
+                println!("Press Enter on an empty path to go back.");
+                let file = p.ask("File path", None)?;
+                if file.is_empty() {
+                    continue;
+                }
+                let imported = async {
+                    let ext = Path::new(&file).extension().and_then(|ext| ext.to_str());
+                    let provider = match ext.map(str::to_ascii_lowercase).as_deref() {
+                        Some("md" | "txt" | "pdf" | "docx") => {
+                            Some(get_hired_llm::build_provider(&config.drafting_llm)?)
+                        }
+                        _ => None,
+                    };
+                    crate::profile::ingest_profile(&file, &db, provider.as_deref(), None).await
+                }
+                .await;
+                match imported {
+                    Ok(profile) => break (profile, false),
+                    Err(error) => eprintln!("\nImport failed. {error:#}\n"),
+                }
+            }
+            "1" | "guided" => {
+                let mut profile = existing.clone().unwrap_or_else(|| UserProfile::new("", ""));
+                profile.name = p.ask("Full name", Some(&profile.name))?;
+                profile.email = p.ask("Contact email", Some(&profile.email))?;
+                anyhow::ensure!(
+                    !profile.name.trim().is_empty() && profile.email.contains('@'),
+                    "Enter your real name and a valid contact email"
+                );
+                profile.headline = ask_optional(
+                    p,
+                    "Professional headline (optional)",
+                    profile.headline.as_deref(),
+                )?;
+                profile.summary =
+                    ask_optional(p, "Career summary (facts only)", profile.summary.as_deref())?;
+                profile.location =
+                    ask_optional(p, "Current location", profile.location.as_deref())?;
+                profile.phone = ask_optional(p, "Phone (optional)", profile.phone.as_deref())?;
+                profile.github = ask_optional(
+                    p,
+                    "GitHub username or URL (optional)",
+                    profile.github.as_deref(),
+                )?;
+                profile.website = ask_optional(
+                    p,
+                    "Website/portfolio URL (optional)",
+                    profile.website.as_deref(),
+                )?;
+                profile.linkedin =
+                    ask_optional(p, "LinkedIn URL (optional)", profile.linkedin.as_deref())?;
+                profile.twitter =
+                    ask_optional(p, "X/Twitter URL (optional)", profile.twitter.as_deref())?;
+                profile.skills = ask_list(
+                    p,
+                    "Skills you can demonstrate (comma-separated)",
+                    &profile.skills,
+                )?;
+                if ask_bool(p, "Add or replace work experience entries?", false)? {
+                    profile.experiences.clear();
+                    while ask_bool(p, "Add a work experience?", profile.experiences.is_empty())? {
+                        anyhow::ensure!(
                         profile.experiences.len() < 30,
                         "At most 30 guided experience entries; edit the exported profile for more"
                     );
-                    let title = p.ask("Job title", None)?;
-                    let company = p.ask("Company", None)?;
-                    anyhow::ensure!(
-                        !title.is_empty() && !company.is_empty(),
-                        "Experience requires title and company"
-                    );
-                    profile.experiences.push(Experience {
-                        title,
-                        company,
-                        start_date: ask_optional(p, "Start date YYYY-MM", None)?,
-                        end_date: ask_optional(p, "End date YYYY-MM; '-' for current", None)?,
-                        description: ask_optional(p, "Responsibilities and scope", None)?,
-                        highlights: ask_list(p, "Verifiable achievements (comma-separated)", &[])?,
-                    });
+                        let title = p.ask("Job title", None)?;
+                        let company = p.ask("Company", None)?;
+                        anyhow::ensure!(
+                            !title.is_empty() && !company.is_empty(),
+                            "Experience requires title and company"
+                        );
+                        profile.experiences.push(Experience {
+                            title,
+                            company,
+                            start_date: ask_optional(p, "Start date YYYY-MM", None)?,
+                            end_date: ask_optional(p, "End date YYYY-MM; '-' for current", None)?,
+                            description: ask_optional(p, "Responsibilities and scope", None)?,
+                            highlights: ask_list(
+                                p,
+                                "Verifiable achievements (comma-separated)",
+                                &[],
+                            )?,
+                        });
+                    }
                 }
-            }
-            if ask_bool(p, "Add or replace project entries?", false)? {
-                profile.projects.clear();
-                while ask_bool(p, "Add a project?", profile.projects.is_empty())? {
-                    anyhow::ensure!(profile.projects.len() < 30, "At most 30 guided projects");
-                    let name = p.ask("Project name", None)?;
-                    anyhow::ensure!(!name.is_empty(), "Project requires a name");
-                    profile.projects.push(Project {
-                        name,
-                        description: ask_optional(p, "What you personally built", None)?,
-                        url: ask_optional(p, "Project URL", None)?,
-                        repo: ask_optional(p, "Repository URL", None)?,
-                        tech_stack: ask_list(p, "Technologies (comma-separated)", &[])?,
-                        highlights: ask_list(p, "Verifiable results (comma-separated)", &[])?,
-                    });
+                if ask_bool(p, "Add or replace project entries?", false)? {
+                    profile.projects.clear();
+                    while ask_bool(p, "Add a project?", profile.projects.is_empty())? {
+                        anyhow::ensure!(profile.projects.len() < 30, "At most 30 guided projects");
+                        let name = p.ask("Project name", None)?;
+                        anyhow::ensure!(!name.is_empty(), "Project requires a name");
+                        profile.projects.push(Project {
+                            name,
+                            description: ask_optional(p, "What you personally built", None)?,
+                            url: ask_optional(p, "Project URL", None)?,
+                            repo: ask_optional(p, "Repository URL", None)?,
+                            tech_stack: ask_list(p, "Technologies (comma-separated)", &[])?,
+                            highlights: ask_list(p, "Verifiable results (comma-separated)", &[])?,
+                        });
+                    }
                 }
-            }
-            if ask_bool(p, "Add or replace education entries?", false)? {
-                profile.education.clear();
-                while ask_bool(p, "Add education?", profile.education.is_empty())? {
-                    anyhow::ensure!(
-                        profile.education.len() < 20,
-                        "At most 20 guided education entries"
-                    );
-                    profile.education.push(Education {
-                        institution: p.ask("Institution", None)?,
-                        degree: p.ask("Degree or qualification", None)?,
-                        field: p.ask("Field of study", None)?,
-                        start_date: ask_optional(p, "Start date", None)?,
-                        end_date: ask_optional(p, "End date", None)?,
-                        gpa: ask_optional(p, "GPA (optional)", None)?,
-                    });
+                if ask_bool(p, "Add or replace education entries?", false)? {
+                    profile.education.clear();
+                    while ask_bool(p, "Add education?", profile.education.is_empty())? {
+                        anyhow::ensure!(
+                            profile.education.len() < 20,
+                            "At most 20 guided education entries"
+                        );
+                        profile.education.push(Education {
+                            institution: p.ask("Institution", None)?,
+                            degree: p.ask("Degree or qualification", None)?,
+                            field: p.ask("Field of study", None)?,
+                            start_date: ask_optional(p, "Start date", None)?,
+                            end_date: ask_optional(p, "End date", None)?,
+                            gpa: ask_optional(p, "GPA (optional)", None)?,
+                        });
+                    }
                 }
+                profile.resume_path = ask_optional(
+                    p,
+                    "PDF/DOCX resume upload path (optional)",
+                    profile.resume_path.as_deref(),
+                )?;
+                break (profile, false);
             }
-            profile.resume_path = ask_optional(
-                p,
-                "PDF/DOCX resume upload path (optional)",
-                profile.resume_path.as_deref(),
-            )?;
-            profile
+            _ => eprintln!("Choose one of the displayed profile options."),
         }
-        other => anyhow::bail!("Unknown profile choice {other}"),
     };
-    if selection != "3" && selection != "keep"
-        || ask_bool(p, "Update career goals/preferences?", false)?
-    {
+    if !keep || ask_bool(p, "Update career goals/preferences?", false)? {
         profile.preferences.roles = ask_list(
             p,
             "Target roles (comma-separated)",
@@ -1018,7 +1072,7 @@ async fn setup_profile(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter
 }
 
 fn setup_sources(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("\nDiscovery sources\nATS values are board/company slugs; RSS values are full URLs.");
+    println!("Enter board or company slugs for ATS sources and full URLs for RSS feeds.");
     let mut next = config.clone();
     let sources = &mut next.sources;
     sources.yc_enabled = ask_bool(p, "YC company discovery?", sources.yc_enabled)?;
@@ -1061,7 +1115,7 @@ fn setup_sources(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> R
     persist(config, next, path, None)
 }
 fn setup_schedule(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("\nSchedule\nSix fields, seconds first, UTC. Example every six hours: 0 0 */6 * * *");
+    println!("Use six cron fields in UTC, starting with seconds. For every six hours, enter 0 0 */6 * * *.");
     let mut next = config.clone();
     let schedule = &mut next.schedule;
     schedule.discover_cron = p.ask("Discover/prepare cron", Some(&schedule.discover_cron))?;
@@ -1081,7 +1135,7 @@ fn setup_schedule(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> 
     persist(config, next, path, None)
 }
 fn setup_safety(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("\nSafety\nHuman approval is required for every email/application. Dry-run simulates delivery.");
+    println!("Every email and application requires approval. Dry run simulates delivery.");
     let mut next = config.clone();
     next.dry_run = ask_bool(p, "Keep dry-run enabled?", next.dry_run)?;
     next.safety.dry_run = next.dry_run;
@@ -1113,7 +1167,9 @@ fn setup_safety(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Re
     persist(config, next, path, None)
 }
 fn setup_monitoring(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
-    println!("\nProfile monitoring\nOnly authorized sources are monitored; private GitHub content stays opt-in. Private evidence may be included in configured model requests.");
+    println!(
+        "Private GitHub monitoring is opt-in. Private evidence can be included in model requests."
+    );
     let mut next = config.clone();
     let monitoring = &mut next.monitoring;
     monitoring.github_enabled = ask_bool(p, "Monitor GitHub activity?", monitoring.github_enabled)?;
@@ -1323,7 +1379,7 @@ mod tests {
     impl Prompter for Guided {
         fn ask(&mut self, label: &str, default: Option<&str>) -> Result<String> {
             Ok(match label {
-                "1 Guided profile, 2 Import resume/profile file, 3 Keep existing" => "1",
+                "Profile setup" => "1",
                 "Full name" => "Ada Lovelace",
                 "Contact email" => "ada@example.com",
                 "Skills you can demonstrate (comma-separated)" => "Rust, Tokio",

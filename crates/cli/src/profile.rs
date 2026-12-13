@@ -255,14 +255,18 @@ Do not invent facts not present in the input text."#;
     ])
     .with_temperature(0.1);
 
-    let resp = llm.complete(req).await?;
+    let resp = llm
+        .complete(req)
+        .await
+        .context("The drafting model could not extract the resume")?;
+    anyhow::ensure!(
+        resp.finish_reason.as_deref() != Some("length"),
+        "The drafting model ran out of output tokens while extracting the resume. Increase drafting_llm.max_tokens or choose another model."
+    );
     let cleaned = strip_markdown_json_fences(&resp.content);
-    let profile: UserProfile = serde_json::from_str(&cleaned).with_context(|| {
-        format!(
-            "Failed to deserialize LLM-extracted profile JSON. Raw output:\n{}",
-            resp.content
-        )
-    })?;
+    let profile: UserProfile = serde_json::from_str(&cleaned).context(
+        "The drafting model returned invalid profile JSON. Retry or choose another model.",
+    )?;
     Ok(profile)
 }
 

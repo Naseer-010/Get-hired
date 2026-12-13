@@ -140,6 +140,81 @@ serve_worker --faux
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'data').exists())
 
+    def test_dashboard_passes_native_arguments_without_running_setup(self):
+        result = self.shell('''
+ensure_install() { :; }
+initialize_config() { :; }
+setup_native() { return 99; }
+native() { printf '%s\n' "$*"; }
+main tui --faux
+''')
+        self.assertEqual(result.stdout.strip(), 'tui --faux')
+
+    @unittest.skipUnless((ROOT / 'target/debug/get-hired').is_file(), 'build the native CLI to test resume import')
+    def test_resume_wizard_recovers_from_empty_openrouter_replies(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import json
+        import threading
+
+        requests = []
+        replies = iter([
+            ('length', None),
+            ('stop', None),
+            ('length', None),
+            ('stop', '{"name":"Ada Lovelace","email":"ada@example.com","skills":["Rust"]}'),
+        ])
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                reason, content = next(replies)
+                body = json.dumps({
+                    'model': 'meta/muse-ember-1.1:free',
+                    'choices': [{'message': {'role': 'assistant', 'content': content,
+                                             'reasoning': 'Thinking' if reason == 'length' else None},
+                                 'finish_reason': reason}],
+                }).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        resume = self.root / 'test resume.txt'
+        resume.write_text('Ada Lovelace\nada@example.com\nRust engineer\n')
+        config = self.root / 'config.toml'
+        env = {**self.env, 'RUST_LOG': 'warn',
+               'GET_HIRED__DATA_DIR': str(self.root / 'data'),
+               'GET_HIRED__DATABASE_PATH': str(self.root / 'agent.db'),
+               'GET_HIRED__DRAFTING_LLM__PROVIDER': 'openrouter',
+               'GET_HIRED__DRAFTING_LLM__MODEL': 'meta/muse-ember-1.1:free',
+               'GET_HIRED__DRAFTING_LLM__MAX_TOKENS': '2048',
+               'GET_HIRED__DRAFTING_LLM__CONTEXT_WINDOW': '32768',
+               'GET_HIRED__DRAFTING_LLM__API_KEY': 'synthetic-test-key'}
+        with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
+            env['GET_HIRED__DRAFTING_LLM__BASE_URL'] = f'http://127.0.0.1:{server.server_port}/v1'
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = subprocess.run(
+                    [str(ROOT / 'target/debug/get-hired'), '--config', str(config), 'setup', 'profile'],
+                    env=env, input=f'2\n{resume}\n2\n{resume}\n' + '\n' * 6,
+                    text=True, capture_output=True, timeout=15)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('returned no text (finish reason: stop)', result.stderr)
+        self.assertEqual([request['max_tokens'] for request in requests], [2048] * 4)
+        self.assertEqual([request.get('reasoning') for request in requests],
+                         [None, {'effort': 'low'}, None, {'effort': 'low'}])
+        profile = json.loads((self.root / 'data/profile.json').read_text())
+        self.assertEqual(profile['name'], 'Ada Lovelace')
+        self.assertEqual(profile['skills'], ['Rust'])
+
     @unittest.skipUnless((ROOT / 'target/debug/get-hired').is_file(), 'build the native CLI to run launcher integration')
     def test_installed_console_and_foreground_shutdown_with_actual_faux_binary(self):
         import fcntl

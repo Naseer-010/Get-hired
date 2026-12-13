@@ -13,6 +13,19 @@ get-hired setup
 get-hired chat
 ```
 
+The interactive console accepts questions and slash commands. Press **Ctrl+P** or type **/** to browse common commands. Use the arrow keys to select a command and **Tab** to insert it. Outside the picker, **Up** and **Down** recall recent input. Type `/help` for the complete command list.
+
+Run `get-hired tui` to review your queue. Press **Ctrl+P** or **/** to select a view. Number keys **1–7** switch views directly. Use **Up** and **Down** to select records and **Page Up** or **Page Down** to read longer details. The footer shows the available review shortcuts.
+
+If you downloaded the Linux launcher, run these commands from the directory containing the file. The launcher uses the executable in its private install directory.
+
+```sh
+./Get-Hired-Linux.run setup profile
+./Get-Hired-Linux.run tui
+```
+
+Use `setup profile` to retry a resume import with the model settings you already saved. If the hosted model returns an empty response, the wizard keeps the profile menu open so you can retry, enter details manually, or continue setup.
+
 Use the same explicit configuration path for every command when maintaining a separate installation:
 
 ```sh

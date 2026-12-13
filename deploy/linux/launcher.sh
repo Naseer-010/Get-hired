@@ -41,6 +41,7 @@ get-hired: one Linux file, user-owned agent and configuration
 
   ./Get-Hired-Linux.run                  Install/setup if needed, then native chat
   ./Get-Hired-Linux.run console [--faux]  Open chat (/setup, /settings, /model, /link)
+  ./Get-Hired-Linux.run tui [--faux]      Open the terminal dashboard
   ./Get-Hired-Linux.run setup [section]  Run the native setup wizard
   ./Get-Hired-Linux.run models [role] [model]
   ./Get-Hired-Linux.run link [telegram] [--chat-id ID]
@@ -211,7 +212,7 @@ initialize_config() {
     GET_HIRED__DATABASE_PATH="$GH_DATA_ROOT/get-hired.db" GET_HIRED__DATA_DIR="$GH_DATA_ROOT" \
     GET_HIRED__APPLY__SCREENSHOTS_DIR="$GH_DATA_ROOT/screenshots" \
     GET_HIRED__APPLY__SIDECAR_SCRIPT="$GH_RUNTIME/sidecar/playwright/index.mjs" \
-      "$GH_BINARY" --config "$GH_CONFIG_FILE" init
+      "$GH_BINARY" --config "$GH_CONFIG_FILE" --log-level warn init --quiet
   fi
 }
 native() { "$GH_BINARY" --config "$GH_CONFIG_FILE" "$@"; }
@@ -401,8 +402,11 @@ offer_background() {
 }
 setup_native() {
   case "${1:-all}" in all|models|model) ensure_optional_ollama;; esac
-  if command -v ollama >/dev/null && confirm 'Start local Ollama at localhost:11434 for model setup if it is not already running?'; then start_ollama_endpoint http://127.0.0.1:11434/api/tags 127.0.0.1:11434; fi
-  native setup "$@"
+  case "${1:-all}" in
+    all|models|model|menu)
+      if command -v ollama >/dev/null && confirm 'Start local Ollama at localhost:11434 for model setup if it is not already running?'; then start_ollama_endpoint http://127.0.0.1:11434/api/tags 127.0.0.1:11434; fi;;
+  esac
+  native --log-level warn setup "$@"
   ensure_browser
   printf 'configured\n' > "$GH_CONFIGURED"
 }
@@ -419,7 +423,7 @@ menu() {
   ensure_install; initialize_config
   if [[ ! -f "$GH_CONFIGURED" ]]; then setup_native; offer_background; fi
   while true; do
-    printf '\nget-hired\n  1 Console\n  2 Setup/settings\n  3 Models\n  4 Link Telegram\n  5 Start background service\n  6 Stop service\n  7 Service status\n  0 Exit\nChoice: ' >&2
+    printf '\nget-hired\n  1 Console\n  2 Setup/settings\n  3 Models\n  4 Link Telegram\n  5 Start background service\n  6 Stop service\n  7 Service status\n  8 Dashboard\n  0 Exit\nChoice: ' >&2
     IFS= read -r choice || return 0
     case "$choice" in
       1) start_configured_ollama; native chat;;
@@ -429,8 +433,9 @@ menu() {
       5) stop_owned_ollama; start_service;;
       6) stop_service;;
       7) service_status;;
+      8) native tui;;
       0|q|quit|exit) return 0;;
-      *) log 'Choose 0–7.';;
+      *) log 'Choose 0–8.';;
     esac
   done
 }
@@ -447,6 +452,7 @@ main() {
     stop) stop_service;;
     status) service_status;;
     console|chat) console "$@";;
+    tui) ensure_install; initialize_config; native tui "$@";;
     menu) menu;;
     setup) ensure_install; initialize_config; setup_native "$@";;
     models|model) ensure_install; initialize_config; start_configured_ollama; native model "$@";;

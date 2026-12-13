@@ -524,6 +524,7 @@ function Show-Menu {
         Write-Host '7 Status and diagnostics'
         Write-Host '8 Open configuration and data folder'
         Write-Host '9 Stop agent and disable sign-in startup'
+        Write-Host 'D Open dashboard'
         Write-Host 'S Repeat complete setup'
         Write-Host '0 Exit (background agent keeps running)'
         $choice = (Read-Host 'Choose').Trim().ToUpperInvariant()
@@ -538,6 +539,7 @@ function Show-Menu {
             '7' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'status'); Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'doctor') }
             '8' { Start-Process explorer.exe $script:Root; Start-Process notepad.exe ('"' + $script:ConfigFile + '"') -Wait; Write-Host 'Valid settings reload automatically; changing storage paths requires a service restart.' }
             '9' { Stop-Agent; Unregister-ScheduledTask -TaskName (Task-Name) -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'Agent stopped; sign-in startup disabled.' }
+            'D' { Invoke-Native $script:Binary @('--config', $script:ConfigFile, 'tui') }
             'S' { Run-Setup }
             default { Write-Host 'Choose one of the displayed options.' -ForegroundColor Yellow }
         }

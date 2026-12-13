@@ -6,6 +6,7 @@
 //! - Upload resumes, link GitHub profiles, and manage projects interactively
 
 use anyhow::{Context, Result};
+use std::io::IsTerminal;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -24,6 +25,7 @@ use get_hired_store::repos::{
 use get_hired_store::Database;
 
 use crate::config::AppConfig;
+use crate::terminal_ui;
 
 const BANNER: &str = "\nget-hired · your career agent\nType /setup to configure, /help for commands, /quit to exit.\n";
 
@@ -228,7 +230,7 @@ impl ChatSession {
                 println!("{}", HELP_TEXT);
             }
             "/quit" | "/exit" | "/q" => {
-                println!("Goodbye! 👋");
+                println!("Console closed.");
                 return Ok(LoopAction::Quit);
             }
             "/clear" => {
@@ -293,7 +295,7 @@ impl ChatSession {
             }
             _ => {
                 if let Some(ref p) = self.profile {
-                    println!("\n📋 Profile: {}", p.name);
+                    println!("\nProfile: {}", p.name);
                     println!("   Email: {}", p.email);
                     if let Some(ref loc) = p.location {
                         println!("   Location: {}", loc);
@@ -332,7 +334,7 @@ impl ChatSession {
     }
 
     async fn interactive_profile_setup(&mut self) -> Result<()> {
-        println!("\n🧑 Interactive Profile Setup\n");
+        println!("\nProfile setup\n");
 
         let name = prompt_line("Full name: ")?;
         let email = prompt_line("Email: ")?;
@@ -403,7 +405,7 @@ impl ChatSession {
         }
 
         println!(
-            "\n✅ Profile saved! ({} evidence entries) Use /profile to view it.",
+            "\n[ok] Profile saved! ({} evidence entries) Use /profile to view it.",
             ev_count
         );
         Ok(())
@@ -453,7 +455,7 @@ impl ChatSession {
         if let Some(ref mut p) = self.profile {
             p.github = Some(url.clone());
             ProfileRepo::save_with_evidence(self.db.pool(), p).await?;
-            println!("✅ GitHub profile linked: {}", url);
+            println!("[ok] GitHub profile linked: {}", url);
         } else {
             println!("No profile exists yet. Run /profile setup first.");
         }
@@ -468,7 +470,7 @@ impl ChatSession {
                     if p.projects.is_empty() {
                         println!("No projects saved. Use /projects add to add one.");
                     } else {
-                        println!("\n📦 Projects ({}):\n", p.projects.len());
+                        println!("\nProjects ({}):\n", p.projects.len());
                         for proj in &p.projects {
                             println!("  • {} ", proj.name);
                             if let Some(ref desc) = proj.description {
@@ -503,7 +505,7 @@ impl ChatSession {
             return Ok(());
         }
 
-        println!("\n📦 Add a New Project\n");
+        println!("\nAdd a project\n");
         let name = prompt_line("Project name: ")?;
         let description = prompt_line_opt("Description (or Enter to skip): ")?;
         let url = prompt_line_opt("URL (or Enter to skip): ")?;
@@ -541,7 +543,7 @@ impl ChatSession {
         ProfileRepo::save_with_evidence(self.db.pool(), p).await?;
 
         println!(
-            "✅ Project added! Evidence bank updated ({} entries)",
+            "[ok] Project added! Evidence bank updated ({} entries)",
             p.evidence_bank.entries.len()
         );
         Ok(())
@@ -549,15 +551,15 @@ impl ChatSession {
 
     fn cmd_sources(&self) -> Result<()> {
         let s = &self.config.sources;
-        println!("\n🔍 Configured Sources:\n");
+        println!("\nDiscovery sources\n");
         println!(
             "  YC Directory: {} (batches: {:?})",
-            if s.yc_enabled { "✅" } else { "❌" },
+            if s.yc_enabled { "on" } else { "off" },
             s.yc_batches
         );
         println!(
             "  HN 'Who is hiring': {}",
-            if s.hn_enabled { "✅" } else { "❌" }
+            if s.hn_enabled { "on" } else { "off" }
         );
         if !s.greenhouse_boards.is_empty() {
             println!("  Greenhouse: {:?}", s.greenhouse_boards);
@@ -589,7 +591,7 @@ impl ChatSession {
                 "environment/local endpoint"
             }
         };
-        println!("\n🤖 LLM Configuration:\n");
+        println!("\nGet Hired  LLM Configuration:\n");
         println!(
             "  Scoring:   {} / {} (key: {})",
             self.config.scoring_llm.provider,
@@ -612,39 +614,39 @@ impl ChatSession {
     }
 
     fn cmd_config_info(&self) -> Result<()> {
-        println!("\n⚙️  Configuration Summary:\n");
+        println!("\nConfiguration\n");
         println!("  Database: {}", self.config.database_path);
         println!("  Dry run: {}", self.config.dry_run);
         println!(
             "  Telegram: {}",
             if self.config.telegram.enabled {
-                "✅ enabled"
+                "[ok] enabled"
             } else {
-                "❌ disabled"
+                "[off] disabled"
             }
         );
         println!(
             "  Gmail: {}",
             if self.config.gmail.enabled {
-                "✅ enabled"
+                "[ok] enabled"
             } else {
-                "❌ disabled"
+                "[off] disabled"
             }
         );
         println!(
             "  Apply: {}",
             if self.config.apply.enabled {
-                "✅ enabled"
+                "[ok] enabled"
             } else {
-                "❌ disabled"
+                "[off] disabled"
             }
         );
         println!(
             "  MCP: {}",
             if self.config.mcp.enabled {
-                "✅ enabled"
+                "[ok] enabled"
             } else {
-                "❌ disabled"
+                "[off] disabled"
             }
         );
         println!(
@@ -681,7 +683,7 @@ impl ChatSession {
                 .unwrap_or(0);
         let all_ev = EvidenceRepo::all(self.db.pool()).await.unwrap_or_default();
 
-        println!("\n📊 Pipeline Status:\n");
+        println!("\nSearch status\n");
         println!("  Opportunities: {}", opp_count);
         println!("  Pending drafts: {}", pending_drafts);
         println!("  Pending applications: {}", pending_apps);
@@ -689,9 +691,9 @@ impl ChatSession {
         println!(
             "  Mode: {}",
             if self.faux || self.config.dry_run {
-                "🧪 dry-run (safe)"
+                "dry run"
             } else {
-                "🔴 LIVE"
+                "live"
             }
         );
         Ok(())
@@ -967,7 +969,11 @@ impl ChatSession {
         if drafts.is_empty() {
             println!("No drafts with status '{}'.", status_filter);
         } else {
-            println!("\n📝 Drafts ({} — {}):\n", status_filter, drafts.len());
+            println!(
+                "\nOutreach drafts ({} — {}):\n",
+                status_filter,
+                drafts.len()
+            );
             for d in &drafts {
                 println!(
                     "  {} | {:16} | {} | {}",
@@ -1005,7 +1011,7 @@ impl ChatSession {
         if apps.is_empty() {
             println!("No applications with status '{}'.", status_filter);
         } else {
-            println!("\n📋 Applications ({} — {}):\n", status_filter, apps.len());
+            println!("\nApplications ({} — {}):\n", status_filter, apps.len());
             for a in &apps {
                 println!("  {} | {:16} | {}", a.id, a.status.as_str(), a.platform,);
             }
@@ -1027,7 +1033,7 @@ impl ChatSession {
             println!("No evidence entries matching '{}'.", query);
         } else {
             println!(
-                "\n🔎 Evidence matching '{}' ({} results):\n",
+                "\nEvidence matching '{}' ({} results):\n",
                 query,
                 entries.len()
             );
@@ -1048,7 +1054,7 @@ impl ChatSession {
 
     fn cmd_export(&self, what: Option<&str>) -> Result<()> {
         let what = what.unwrap_or("all");
-        println!("💡 To export data, use the CLI:");
+        println!("To export data, use the CLI:");
         println!("   get-hired export {} --format json", what);
         println!("   get-hired export {} --format csv -o output.csv", what);
         Ok(())
@@ -1064,7 +1070,7 @@ impl ChatSession {
             .with_max_tokens(self.config.drafting_llm.max_tokens)
             .with_temperature(self.config.drafting_llm.temperature);
 
-        print!("\n🤖 ");
+        print!("\nGet Hired  ");
         match provider.complete(request).await {
             Ok(response) => {
                 println!("{}\n", response.content);
@@ -1277,32 +1283,48 @@ pub async fn run_chat_with_path(
     faux: bool,
     config_path: Option<&str>,
 ) -> Result<()> {
-    println!("{}", BANNER);
     let mut session = ChatSession::new(config, faux, config_path).await?;
-    println!("Config: {}", session.config_path.display());
-    println!(
-        "Mode: {}",
-        if faux {
-            "offline faux; actions stay simulated"
-        } else if session.config.dry_run {
-            "dry-run; configure live actions explicitly in /settings"
-        } else {
-            "live; human approval required for external actions"
-        }
-    );
-
-    // Show quick status on start
-    if let Some(ref p) = session.profile {
-        println!("  Welcome back, {}!\n", p.name);
+    let interactive = std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::env::var("TERM").as_deref() != Ok("dumb");
+    let mode = if faux {
+        "Offline demo"
+    } else if session.config.dry_run || session.config.safety.dry_run {
+        "Dry run"
     } else {
-        println!("  No profile loaded. Start with /profile setup or /resume <path>\n");
+        "Live · approvals required"
+    };
+    if interactive {
+        let model = if faux {
+            "Faux"
+        } else {
+            &session.config.drafting_llm.model
+        };
+        terminal_ui::print_chat_home(mode, model)?;
+    } else {
+        println!("{BANNER}");
+        println!("Config: {}", session.config_path.display());
+        println!("Mode: {mode}");
     }
 
+    let mut history = Vec::new();
     loop {
-        let input = match prompt_line("you → ") {
-            Ok(s) => s,
-            Err(_) => break, // EOF / Ctrl+D
+        let input = if interactive {
+            terminal_ui::read_command(&history)?
+        } else {
+            read_prompt(
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+                "you > ",
+            )?
         };
+        let Some(input) = input else { break };
+        if interactive && !input.is_empty() && history.last() != Some(&input) {
+            if history.len() == 100 {
+                history.remove(0);
+            }
+            history.push(input.clone());
+        }
 
         match session.process_input(&input).await {
             Ok(LoopAction::Quit) => break,
