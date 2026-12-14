@@ -1,3 +1,6 @@
+* text=auto eol=lf
+
+
 # Preserve the exact CRLF bytes of the single-file Windows download.
 Get-Hired-Windows.cmd -text whitespace=cr-at-eol
 Get-Hired-Linux.run -text
