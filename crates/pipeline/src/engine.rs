@@ -922,7 +922,7 @@ impl Pipeline {
                                 &format!(
                                     "review:d:{}:{}:{}",
                                     draft.id,
-                                    draft.review_token(),
+                                    draft.review_card_token(self.dry_run),
                                     self.dry_run
                                 ),
                                 card,
@@ -1750,7 +1750,7 @@ impl Pipeline {
                                     &format!(
                                         "review:d:{}:{}:{}",
                                         fu_draft.id,
-                                        fu_draft.review_token(),
+                                        fu_draft.review_card_token(self.dry_run),
                                         self.dry_run
                                     ),
                                     card,
@@ -1878,7 +1878,7 @@ impl Pipeline {
                             &format!(
                                 "review:d:{}:{}:{}",
                                 draft.id,
-                                draft.review_token(),
+                                draft.review_card_token(self.dry_run),
                                 self.dry_run
                             ),
                             card,
@@ -2101,15 +2101,11 @@ impl Pipeline {
             "Service is reloading or stopping; retry after it is ready"
         );
         let draft = DraftRepo::get_by_id(self.db.pool(), draft_id).await?;
-        if let Some(expected) = expected_revision {
+        if channel_name == "telegram" && draft.channel == MessageChannel::Email {
+            let card_token = draft.review_card_token(self.dry_run);
             anyhow::ensure!(
-                draft.review_token() == expected,
-                "This approval card is stale; review the latest edited draft"
-            );
-        } else if channel_name == "telegram" {
-            anyhow::ensure!(
-                draft.status != DraftStatus::Edited,
-                "Edited drafts require the latest approval card"
+                expected_revision == Some(card_token.as_str()),
+                "This approval is stale or missing its review card. Use the latest Telegram card or review the draft in the console"
             );
         }
         if draft.status == DraftStatus::Sent || draft.status == DraftStatus::Skipped {
@@ -2258,6 +2254,10 @@ impl Pipeline {
                 let saved = action.receipt.ok_or_else(|| anyhow::anyhow!("Delivery outcome is unknown for {draft_id_str}; inspect Gmail, then use actions reconcile or actions retry after confirming no delivery"))?;
                 serde_json::from_str(&saved)?
             } else {
+                anyhow::ensure!(
+                    sender.can_deliver(),
+                    "Connect Gmail with /connect gmail before approving an email for delivery"
+                );
                 let recipient_key = if is_followup {
                     None
                 } else {
@@ -2491,7 +2491,7 @@ impl Pipeline {
             &format!(
                 "review:d:{}:{}:{}",
                 generated.draft.id,
-                generated.draft.review_token(),
+                generated.draft.review_card_token(self.dry_run),
                 self.dry_run
             ),
             format_draft_approval_card(
@@ -2564,7 +2564,7 @@ impl Pipeline {
                 &format!(
                     "review:d:{}:{}:{}",
                     draft.id,
-                    draft.review_token(),
+                    draft.review_card_token(self.dry_run),
                     self.dry_run
                 ),
                 card,
@@ -3201,10 +3201,22 @@ mod tests {
             .unwrap()
             .to_string();
 
+        let approval = &cards[0].buttons[0].callback_data;
+        assert!(approval.ends_with('l'));
+        let simulated_approval = format!("{}d", approval.strip_suffix('l').unwrap());
         pipeline
             .handle_inbound(Inbound {
                 kind: InboundKind::Approve,
-                data: Some(format!("approve:{}", draft_id)),
+                data: Some(simulated_approval),
+                from: "telegram:1".to_string(),
+            })
+            .await;
+        assert!(mock_email.sent_emails().is_empty());
+
+        pipeline
+            .handle_inbound(Inbound {
+                kind: InboundKind::Approve,
+                data: Some(approval.clone()),
                 from: "telegram:1".to_string(),
             })
             .await;

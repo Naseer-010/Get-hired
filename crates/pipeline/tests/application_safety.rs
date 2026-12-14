@@ -433,7 +433,7 @@ async fn stale_draft_card_cannot_send_an_edited_message_but_current_card_can() {
         status: DraftStatus::PendingApproval,
         created_at: Utc::now(),
     };
-    let old_revision = draft.review_token();
+    let old_revision = draft.review_card_token(false);
     DraftRepo::insert(fixture.db.pool(), &draft).await.unwrap();
     pipeline
         .edit_draft(
@@ -461,11 +461,15 @@ async fn stale_draft_card_cannot_send_an_edited_message_but_current_card_can() {
         .await
         .unwrap();
     assert_eq!(current.status, DraftStatus::PendingApproval);
-    assert_ne!(old_revision, current.review_token());
+    assert_ne!(old_revision, current.review_card_token(false));
     pipeline
         .handle_inbound(Inbound {
             kind: InboundKind::Approve,
-            data: Some(format!("approve:{}:{}", current.id, current.review_token())),
+            data: Some(format!(
+                "approve:{}:{}",
+                current.id,
+                current.review_card_token(false)
+            )),
             from: "telegram:1".into(),
         })
         .await;

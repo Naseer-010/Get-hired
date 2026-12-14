@@ -144,7 +144,11 @@ async fn refreshed_profile_regenerates_verified_draft_under_a_new_approval_ident
     let cards = fixture.channel.sent_messages();
     assert_eq!(cards.len(), 1);
     assert!(cards[0].buttons.iter().any(|button| button.callback_data
-        == format!("approve:{}:{}", replacement.id, replacement.review_token())));
+        == format!(
+            "approve:{}:{}",
+            replacement.id,
+            replacement.review_card_token(false)
+        )));
 }
 
 #[tokio::test]
