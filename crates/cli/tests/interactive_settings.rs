@@ -175,6 +175,28 @@ async fn default_chat_routes_connection_help_and_mcp_commands() {
 }
 
 #[tokio::test]
+async fn chat_searches_without_model_routing_and_reloads_career_notes() {
+    let fixture = Fixture::new();
+    let profile = fixture.directory.join("candidate.json");
+    std::fs::write(
+        &profile,
+        r#"{"name":"Test Candidate","email":"candidate@example.com","skills":["Rust"]}"#,
+    )
+    .unwrap();
+    let output = fixture.run(&["chat", "--faux"], &format!(
+        "/resume {}\n/remember Prefer remote Rust roles\nsearch for jobs according to my profile now\n/quit\n",
+        profile.display()
+    )).await;
+    assert!(
+        output.contains("Searching configured sources") && output.contains("scored"),
+        "{output}"
+    );
+    assert!(!output.contains("Error:"), "{output}");
+    let reopened = fixture.run(&["chat", "--faux"], "/memory\n/exit\n").await;
+    assert!(reopened.contains("Prefer remote Rust roles"), "{reopened}");
+}
+
+#[tokio::test]
 async fn native_settings_and_faux_model_commands_preserve_other_sections() {
     let fixture = Fixture::new();
     fixture

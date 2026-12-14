@@ -1,6 +1,7 @@
 //! get-hired CLI - clap command definitions and routing.
 
 pub mod chat;
+mod chat_tools;
 pub mod config;
 pub mod doctor;
 pub mod link;

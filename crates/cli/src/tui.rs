@@ -1191,9 +1191,11 @@ fn draw_profile(f: &mut Frame, area: Rect, state: &TuiState) -> DocumentViewport
     draw_document(f, document, title, lines, state.scroll)
 }
 
-fn profile_lines(profile: Option<&UserProfile>) -> Vec<Line<'static>> {
+pub(crate) fn profile_lines(profile: Option<&UserProfile>) -> Vec<Line<'static>> {
     let Some(profile) = profile else {
-        return vec![Line::raw("Run /profile in chat to set up your profile.")];
+        return vec![Line::raw(
+            "No profile set up yet. Use /profile setup in chat.",
+        )];
     };
     let mut lines = vec![Line::styled(
         profile.name.clone(),

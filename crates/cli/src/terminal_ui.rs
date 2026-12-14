@@ -62,6 +62,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/profile", "View your profile"),
     ("/resume", "Import a résumé"),
     ("/status", "See the search queue"),
+    ("/search", "Find and score jobs"),
+    ("/files", "Control local file access"),
+    ("/memory", "Review saved career notes"),
+    ("/remember", "Save a career note"),
     ("/dashboard", "Review opportunities and activity"),
     ("/run", "Run the discovery pipeline"),
     ("/drafts", "Review outreach drafts"),
@@ -73,6 +77,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/clear", "Start a fresh conversation"),
     ("/help", "Browse all commands"),
     ("/quit", "Close the console"),
+    ("/exit", "Close the console"),
 ];
 
 pub fn print_chat_home(mode: &str, model: &str) -> Result<()> {
@@ -81,6 +86,10 @@ pub fn print_chat_home(mode: &str, model: &str) -> Result<()> {
     write_setup_heading(&mut out, "Get Hired  /  Career chat")?;
     writeln!(out, "  {model}  ·  {mode}\n")?;
     writeln!(out, "  Ask about your search or type / for commands.\n")?;
+    let (_, height) = crossterm::terminal::size()?;
+    if height > 14 {
+        execute!(out, MoveTo(0, height - 8))?;
+    }
     Ok(())
 }
 
@@ -211,55 +220,66 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
         terminal.draw(|frame| {
             origin = frame.area();
             let area = origin;
-            let prompt = Rect::new(area.x, area.y, area.width, area.height.min(1));
-            let available = area.width.saturating_sub(4);
-            let mut start = 0;
-            while start < cursor
-                && Line::from(input[start..cursor].iter().collect::<String>()).width()
-                    >= available as usize
-            {
-                start += 1;
-            }
-            let visible = input[start..].iter().collect::<String>();
-            let caret = Line::from(input[start..cursor].iter().collect::<String>()).width() as u16;
-            let hint = if palette {
-                "Filter commands"
+            let width = area.width.saturating_sub(4).max(1) as usize;
+            let (rows, caret) = wrap_input(&input, cursor, width);
+            let composer_height = (rows.len() + 2).clamp(3, 6) as u16;
+            let composer_height = composer_height.min(area.height.saturating_sub(1).max(1));
+            let composer_y = area
+                .bottom()
+                .saturating_sub(composer_height + 1)
+                .max(area.y);
+            let composer = Rect::new(area.x, composer_y, area.width, composer_height);
+            let inner_rows = composer_height.saturating_sub(2).max(1) as usize;
+            let first = (caret.0 + 1).saturating_sub(inner_rows);
+            let padding = u16::from(composer_height >= 3);
+            let content = if input.is_empty() {
+                vec![Line::styled(
+                    " ›  Ask about your search, or type /",
+                    Style::default().fg(MUTED),
+                )]
             } else {
-                "Ask about your search, or type /"
+                rows.iter()
+                    .enumerate()
+                    .skip(first)
+                    .take(inner_rows)
+                    .map(|(index, row)| {
+                        Line::from(vec![
+                            Span::styled(
+                                if index == 0 { " ›  " } else { "    " },
+                                Style::default().fg(SIGNAL),
+                            ),
+                            Span::styled(row.clone(), Style::default().fg(TEXT)),
+                        ])
+                    })
+                    .collect()
             };
-            let value = if input.is_empty() {
-                Span::styled(hint, Style::default().fg(MUTED))
-            } else {
-                Span::styled(visible, Style::default().fg(TEXT))
-            };
+            frame.render_widget(Block::default().style(Style::default().bg(PANEL)), composer);
             frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(" › ", Style::default().fg(SIGNAL)),
-                    value,
-                ]))
-                .style(Style::default().bg(PANEL)),
-                prompt,
+                Paragraph::new(content).style(Style::default().bg(PANEL)),
+                Rect::new(area.x, composer_y + padding, area.width, inner_rows as u16),
             );
-            if area.width > 3 {
-                frame.set_cursor_position((area.x + 3 + caret.min(available), area.y));
+            if area.width > 4 {
+                frame.set_cursor_position((
+                    area.x + (4 + caret.1 as u16).min(area.width - 1),
+                    composer_y + padding + (caret.0 - first) as u16,
+                ));
             }
             if area.height > 1 {
                 let help = if palette {
-                    " ↑↓  select    Enter  run    Tab  insert    Esc  close"
+                    " ↑↓ select  ·  Enter run  ·  Tab insert  ·  Esc close"
                 } else {
-                    " Enter  submit    Ctrl+P  commands    ↑↓  history"
+                    " Enter submit  ·  Shift+Enter newline  ·  / commands  ·  /exit close"
                 };
                 frame.render_widget(
                     Paragraph::new(help).style(Style::default().fg(MUTED)),
-                    Rect::new(area.x, area.y + 1, area.width, 1),
+                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
                 );
             }
             if palette {
-                let count = (area.height.saturating_sub(2)) as usize;
+                let count = (composer_y - area.y) as usize;
                 let offset = selected.saturating_sub(count.saturating_sub(1));
                 for (index, (name, label)) in matches.iter().enumerate().skip(offset).take(count) {
-                    let row =
-                        Rect::new(area.x, area.y + 2 + (index - offset) as u16, area.width, 1);
+                    let row = Rect::new(area.x, area.y + (index - offset) as u16, area.width, 1);
                     let style = if index == selected {
                         Style::default()
                             .fg(TEXT)
@@ -280,7 +300,9 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
                 let safe: Vec<_> = text
                     .chars()
                     .filter_map(|character| match character {
-                        '\r' | '\n' | '\t' => Some(' '),
+                        '\n' => Some('\n'),
+                        '\r' => None,
+                        '\t' => Some(' '),
                         other if other.is_control() => None,
                         other => Some(other),
                     })
@@ -310,6 +332,11 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
                     }
                     KeyCode::Enter if palette && !matches.is_empty() => {
                         break Some(matches[selected].0.to_string())
+                    }
+                    KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                        input.insert(cursor, '\n');
+                        cursor += 1;
+                        palette = false;
                     }
                     KeyCode::Enter => break Some(text.trim().to_string()),
                     KeyCode::Up if palette => selected = selected.saturating_sub(1),
@@ -356,14 +383,66 @@ pub fn read_command(history: &[String]) -> Result<Option<String>> {
         }
     };
 
+    if let Some(text) = submitted.as_deref().filter(|line| !line.is_empty()) {
+        let input: Vec<_> = text.chars().collect();
+        let (rows, _) = wrap_input(&input, 0, origin.width.saturating_sub(4).max(1) as usize);
+        let height = (rows.len() + 2).min(u16::MAX as usize) as u16;
+        let style = Style::default().fg(TEXT).bg(SELECTION);
+        terminal.insert_before(height, |buffer| {
+            buffer.set_style(buffer.area, style);
+            for (index, line) in rows
+                .iter()
+                .take(height.saturating_sub(2) as usize)
+                .enumerate()
+            {
+                let prefix = if index == 0 { " ›  " } else { "    " };
+                buffer.set_stringn(
+                    0,
+                    index as u16 + 1,
+                    format!("{prefix}{line}"),
+                    origin.width as usize,
+                    style,
+                );
+            }
+        })?;
+        origin = terminal.get_frame().area();
+    }
     terminal.clear()?;
     terminal.show_cursor()?;
     execute!(terminal.backend_mut(), MoveTo(origin.x, origin.y))?;
     drop(raw);
-    if let Some(line) = submitted.as_deref().filter(|line| !line.is_empty()) {
-        execute!(io::stdout(), Print(format!(" › {line}\r\n")))?;
-    }
     Ok(submitted)
+}
+
+fn wrap_input(input: &[char], cursor: usize, width: usize) -> (Vec<String>, (usize, usize)) {
+    let mut rows = vec![String::new()];
+    let mut column = 0;
+    let mut caret = (0, 0);
+    for (index, character) in input.iter().copied().enumerate() {
+        let cells = Line::from(character.to_string()).width();
+        if character != '\n' && column > 0 && column + cells > width {
+            rows.push(String::new());
+            column = 0;
+        }
+        if index == cursor {
+            caret = (rows.len() - 1, column);
+        }
+        if character == '\n' {
+            rows.push(String::new());
+            column = 0;
+        } else {
+            rows.last_mut().unwrap().push(character);
+            column += cells;
+        }
+    }
+    if cursor == input.len() {
+        if column >= width {
+            rows.push(String::new());
+            column = 0;
+        }
+        caret = (rows.len() - 1, column);
+    }
+    (rows, caret)
 }
 
 pub fn centered<'a>(lines: Vec<Line<'a>>) -> Paragraph<'a> {
@@ -376,4 +455,19 @@ pub fn surface(title: impl Into<Line<'static>>) -> Block<'static> {
         .title_style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD))
         .padding(ratatui::widgets::Padding::horizontal(1))
         .style(Style::default().fg(TEXT).bg(PANEL))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_input;
+
+    #[test]
+    fn composer_wraps_wide_input_and_keeps_cursor_visible() {
+        let text: Vec<_> = "a界b\ncd".chars().collect();
+        assert_eq!(
+            wrap_input(&text, 3, 3),
+            (vec!["a界".into(), "b".into(), "cd".into()], (1, 1))
+        );
+        assert_eq!(wrap_input(&text, text.len(), 3).1, (2, 2));
+    }
 }

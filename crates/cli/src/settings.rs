@@ -124,7 +124,11 @@ fn bool_input(value: &str) -> Result<bool> {
     }
 }
 fn ask_bool(p: &mut dyn Prompter, label: &str, current: bool) -> Result<bool> {
-    bool_input(&p.ask(label, Some(if current { "yes" } else { "no" }))?)
+    bool_input(&p.choose(
+        label,
+        &[("yes", "Yes"), ("no", "No")],
+        if current { "yes" } else { "no" },
+    )?)
 }
 fn list(value: &str) -> Vec<String> {
     if value.trim() == "-" {
@@ -787,6 +791,14 @@ async fn configure_model(
     Ok(())
 }
 async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) -> Result<()> {
+    const HOSTED: &[(&str, &str)] = &[
+        ("openai", "OpenAI"),
+        ("openrouter", "OpenRouter"),
+        ("anthropic", "Anthropic"),
+        ("gemini-native", "Google Gemini"),
+        ("gemini", "Gemini (OpenAI-compatible)"),
+        ("openai-compatible", "Custom OpenAI-compatible endpoint"),
+    ];
     let default = match config.drafting_llm.provider.as_str() {
         "faux" => "3",
         "ollama" => "1",
@@ -805,18 +817,12 @@ async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter)
         "1" | "ollama" | "local" => "ollama".to_string(),
         "3" | "faux" | "offline" => "faux".into(),
         "2" | "api" => {
-            let provider = p.ask(
-                "Provider: openai, openrouter, anthropic, gemini-native, gemini, openai-compatible",
-                Some(
-                    if config.drafting_llm.provider == "ollama"
-                        || config.drafting_llm.provider == "faux"
-                    {
-                        "openai"
-                    } else {
-                        &config.drafting_llm.provider
-                    },
-                ),
-            )?;
+            let configured = &config.drafting_llm.provider;
+            let current = HOSTED
+                .iter()
+                .find(|(value, _)| value == configured)
+                .map_or("openai", |(value, _)| *value);
+            let provider = p.choose("Hosted provider", HOSTED, current)?;
             provider.to_ascii_lowercase()
         }
         other => other.to_string(),
@@ -834,7 +840,10 @@ async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter)
         next.scoring_llm.max_tokens = 1024.min(next.scoring_llm.context_window.saturating_sub(128));
         // Reuse the prepared context alias; no second multi-gigabyte download is necessary.
     } else {
-        configure_model(&mut next, "scoring", &provider, p).await?;
+        let mut choices = vec![("ollama", "Local Ollama"), ("faux", "Offline demo")];
+        choices.extend_from_slice(HOSTED);
+        let scoring_provider = p.choose("Scoring provider", &choices, &provider)?;
+        configure_model(&mut next, "scoring", &scoring_provider, p).await?;
     }
     let embed_provider = if provider == "faux" {
         "faux".to_string()
@@ -844,10 +853,18 @@ async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter)
         } else {
             provider.as_str()
         };
-        p.ask(
-            "Embedding provider (or keep current with '-')",
-            Some(suggested),
-        )?
+        let mut choices = vec![
+            ("-", "Keep current"),
+            ("ollama", "Local Ollama"),
+            ("faux", "Offline demo"),
+        ];
+        choices.extend(
+            HOSTED
+                .iter()
+                .copied()
+                .filter(|(value, _)| *value != "anthropic"),
+        );
+        p.choose("Embedding provider", &choices, suggested)?
     };
     if embed_provider != "-" {
         configure_model(
@@ -872,9 +889,16 @@ pub async fn choose_model(
     let role = match role {
         Some(role) => role.to_string(),
         None if model.is_some() => "drafting".into(),
-        None => prompt.ask(
-            "Model role: drafting, scoring, embedding, both, all",
-            Some("drafting"),
+        None => prompt.choose(
+            "Choose a model role",
+            &[
+                ("drafting", "Drafting and chat"),
+                ("scoring", "Scoring"),
+                ("embedding", "Embeddings"),
+                ("both", "Drafting and scoring"),
+                ("all", "All roles"),
+            ],
+            "drafting",
         )?,
     };
     let roles = role_names(&role)?;
@@ -883,6 +907,23 @@ pub async fn choose_model(
         let current = model_config(&next, role);
         let chosen = match model {
             Some(model) => model.to_string(),
+            None if crate::terminal_ui::is_interactive() => {
+                let saved = format!("{} · current", current.model);
+                let suggested = model_default(&current.provider, role);
+                let mut choices = vec![("current", saved.as_str())];
+                if !suggested.is_empty() && suggested != current.model {
+                    choices.push(("default", suggested));
+                }
+                choices.push(("custom", "Enter a model ID"));
+                match prompt
+                    .choose(&format!("Choose {role} model"), &choices, "current")?
+                    .as_str()
+                {
+                    "current" => current.model.clone(),
+                    "default" => suggested.to_owned(),
+                    _ => prompt.ask(&format!("{role} model ID"), None)?,
+                }
+            }
             None => prompt.ask(&format!("{role} model"), Some(&current.model))?,
         };
         let cfg = model_config_mut(&mut next, role);

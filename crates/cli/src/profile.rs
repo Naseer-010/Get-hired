@@ -476,6 +476,7 @@ Keep work responsibilities, technical results, and role metrics in experience hi
     let mut profile: UserProfile = serde_json::from_str(&cleaned).context(
         "The drafting model returned invalid profile JSON. Retry or choose another model.",
     )?;
+    recover_resume_bullets(text, &mut profile);
     let mut skills = HashSet::new();
     profile
         .skills
@@ -491,6 +492,96 @@ Keep work responsibilities, technical results, and role metrics in experience hi
         }
     }
     Ok(profile)
+}
+
+/// Keep verbatim bullets under recognizable résumé headings if extraction dropped
+/// some of them. Layout text keeps relative indentation when a bullet wraps.
+fn recover_resume_bullets(text: &str, profile: &mut UserProfile) {
+    let text = text
+        .split("\n\nPDF hyperlinks extracted locally")
+        .next()
+        .unwrap_or(text);
+    for project in &mut profile.projects {
+        let name = project.name.to_lowercase();
+        let bullets = bullets_after(text, |heading| {
+            heading
+                .split('|')
+                .next()
+                .is_some_and(|part| part.trim() == name)
+        });
+        if bullets.len() > project.highlights.len() {
+            project.highlights = bullets;
+        }
+    }
+    for role in &mut profile.experiences {
+        let title = role.title.to_lowercase();
+        let company = role.company.to_lowercase();
+        let bullets = bullets_after(text, |heading| {
+            heading.contains('|')
+                && heading.contains(&title)
+                && (company.is_empty() || heading.contains(&company))
+        });
+        if bullets.len() > role.highlights.len() {
+            role.highlights = bullets;
+        }
+    }
+}
+
+fn bullets_after(text: &str, matches_heading: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut active = false;
+    let mut margin = 0;
+    let mut bullets = Vec::<String>::new();
+    for line in text.lines() {
+        let clean = line.trim();
+        let indent = line.len().saturating_sub(line.trim_start().len());
+        if !active {
+            if !clean.starts_with('•') && matches_heading(&clean.to_lowercase()) {
+                active = true;
+                margin = indent;
+            }
+        } else if let Some(bullet) = clean
+            .strip_prefix('•')
+            .or_else(|| clean.strip_prefix("- "))
+            .or_else(|| clean.strip_prefix("* "))
+        {
+            if !bullet.trim().is_empty() {
+                bullets.push(bullet.trim().to_owned());
+            }
+        } else if clean.is_empty() || indent <= margin {
+            if !bullets.is_empty() || !clean.is_empty() {
+                break;
+            }
+        } else if let Some(last) = bullets.last_mut() {
+            last.push(' ');
+            last.push_str(clean);
+        }
+    }
+    bullets
+}
+
+#[cfg(test)]
+#[test]
+fn omitted_bullets_can_be_recovered_from_their_own_heading() {
+    let mut profile: UserProfile = serde_json::from_str(
+        r#"{
+        "name":"Test Candidate","email":"test@example.com",
+        "experiences":[{"title":"Engineer","company":"Example Lab"}],
+        "projects":[{"name":"Workbench","highlights":["One shortened bullet"]}]
+    }"#,
+    )
+    .unwrap();
+    recover_resume_bullets(
+        "WORK EXPERIENCE\n Example Lab | Engineer\n   • Built an API\n     with a cache\nPROJECTS\n Workbench | Rust\n   • Designed the interface\n   • Added keyboard navigation\nSKILLS\n Rust",
+        &mut profile,
+    );
+    assert_eq!(
+        profile.experiences[0].highlights,
+        ["Built an API with a cache"]
+    );
+    assert_eq!(
+        profile.projects[0].highlights,
+        ["Designed the interface", "Added keyboard navigation"]
+    );
 }
 
 fn strip_markdown_json_fences(raw: &str) -> String {

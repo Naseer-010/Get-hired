@@ -210,7 +210,18 @@ pub async fn build_pipeline(
             f as Arc<dyn LlmProvider>,
         )
     } else {
-        let scoring_llm = build_provider(&config.scoring_llm)?;
+        let mut scoring = config.scoring_llm.clone();
+        if scoring.provider.eq_ignore_ascii_case("openrouter")
+            && scoring.model.ends_with(":free")
+            && scoring
+                .base_url
+                .as_deref()
+                .is_none_or(|url| url.trim_end_matches('/') == "https://openrouter.ai/api/v1")
+        {
+            // Free reasoning routes may exhaust the default allowance before emitting JSON.
+            scoring.max_tokens = scoring.max_tokens.max(4096.min(scoring.context_window / 4));
+        }
+        let scoring_llm = build_provider(&scoring)?;
         let research_llm = build_provider(&config.scoring_llm)?;
         let drafting_llm = build_provider(&config.drafting_llm)?;
         let res = DossierResearcher::new(research_llm)?.with_tools(ro_tools);
