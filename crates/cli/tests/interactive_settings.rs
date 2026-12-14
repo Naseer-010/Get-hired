@@ -165,7 +165,7 @@ async fn default_chat_routes_connection_help_and_mcp_commands() {
     assert_eq!(server.command, "example with spaces");
     assert_eq!(server.args, ["private value"]);
     assert!(!config.telegram.enabled);
-    assert!(output.contains("Available app: Telegram"));
+    assert!(output.contains("Available apps: Telegram and Gmail"));
     assert!(output.contains("local-demo") && output.contains("read-only"));
     assert!(output.contains("No profile set up yet."));
     assert!(

@@ -116,6 +116,8 @@ pub enum Commands {
         /// Run in foreground
         #[arg(long)]
         foreground: bool,
+        #[arg(long, hide = true)]
+        console_managed: bool,
         /// Use offline faux sources and faux LLM (for safe testing)
         #[arg(long)]
         faux: bool,

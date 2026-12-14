@@ -194,10 +194,7 @@ impl Default for AppConfig {
                 ..LlmConfig::default()
             },
             telegram: TelegramConfig::default(),
-            gmail: GmailOAuthConfig {
-                redirect_port: 8765,
-                ..Default::default()
-            },
+            gmail: GmailOAuthConfig::default(),
             auto_approve_sources: vec![],
             sources: SourcesConfig::default(),
             schedule: ScheduleConfig::default(),
@@ -212,6 +209,12 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn offline_demo(&self) -> bool {
+        [&self.drafting_llm, &self.scoring_llm, &self.embedding_llm]
+            .iter()
+            .all(|model| model.provider.eq_ignore_ascii_case("faux"))
+    }
+
     /// Resolve the config file path (explicit CLI path or XDG default).
     pub fn resolve_config_path(config_path: Option<&str>) -> PathBuf {
         config_path

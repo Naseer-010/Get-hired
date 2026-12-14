@@ -26,6 +26,7 @@ use get_hired_store::Database;
 use crate::chat_tools::{self, Call, Files};
 use crate::config::AppConfig;
 use crate::profile::resume_path;
+use crate::service::{self, ConsoleLease};
 use crate::settings::{self, Prompter, TerminalPrompt};
 use crate::terminal_ui;
 use crate::McpAction;
@@ -40,10 +41,11 @@ Setup and settings
   /settings set <key> <value>          Validate and save to this session's config
   /model [role] [model]                Choose/change scoring, drafting, or embedding model
   /models                             Interactive model selection
-  /connect [telegram]                 Choose and connect an app
+  /connect [gmail|telegram]           Choose and connect an app
+  /remote [true|false]                Choose whether the agent stays on after exit
   /mcp [list|add|remove|test]           Manage external MCP servers
   /link telegram [chat-id]             Link your Telegram bot using a hidden token prompt
-  /unlink telegram                    Disconnect Telegram
+  /unlink <gmail|telegram>            Disconnect an app
   /links                              Show connection status without credentials
 
 Profile and research
@@ -78,7 +80,7 @@ Chat
   /llm, /config                        Show model/config summaries
   /clear                              Clear conversation context
   /help                               Show this reference
-  /quit, /exit                         Exit; Ctrl+D also exits
+  /quit, /exit                         Restore the shell with Ctrl+C or Ctrl+D
 
 Plain chat can search jobs and use permitted read-only file tools. Approvals use slash commands.
 A chat started with --faux simulates pipeline work and approvals.
@@ -96,6 +98,8 @@ struct ChatSession {
     history: Vec<ChatMessage>,
     profile: Option<UserProfile>,
     files: Option<Files>,
+    console: Option<ConsoleLease>,
+    force_dry_run: bool,
 }
 
 impl ChatSession {
@@ -113,14 +117,43 @@ impl ChatSession {
             history,
             profile,
             files: None,
+            console: None,
+            force_dry_run: false,
         })
+    }
+
+    fn offline(&self) -> bool {
+        self.faux || self.config.offline_demo()
+    }
+
+    fn mode_label(&self) -> &'static str {
+        if self.offline() {
+            "Offline demo"
+        } else if self.config.dry_run || self.config.safety.dry_run {
+            "Dry run"
+        } else {
+            "Live · approvals required"
+        }
+    }
+
+    async fn start_worker(&self) -> Result<()> {
+        if self.console.is_some() && self.profile.is_some() {
+            service::ensure_console_worker(
+                &self.database_path,
+                &self.config_path,
+                self.faux,
+                self.force_dry_run,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     fn provider(&mut self) -> Result<Arc<dyn LlmProvider>> {
         if let Some(provider) = &self.provider {
             return Ok(provider.clone());
         }
-        let provider: Arc<dyn LlmProvider> = if self.faux {
+        let provider: Arc<dyn LlmProvider> = if self.offline() {
             Arc::new(FauxProvider::default())
         } else {
             build_provider(&self.config.drafting_llm)
@@ -131,14 +164,18 @@ impl ChatSession {
     }
 
     async fn refresh(&mut self) -> Result<()> {
+        self.config.apply_cli_overrides(self.force_dry_run);
         if self.database_path != self.config.database_path {
             self.db = Database::new(&self.config.database_path).await?;
             self.database_path = self.config.database_path.clone();
+            if self.console.is_some() {
+                self.console = Some(ConsoleLease::acquire(&self.database_path)?);
+            }
         }
         self.provider = None;
         self.profile = ProfileRepo::load(self.db.pool()).await?;
         self.history = vec![ChatMessage::system(build_system_prompt(&self.profile))];
-        Ok(())
+        self.start_worker().await
     }
 
     async fn refresh_profile_context(&mut self) -> Result<()> {
@@ -230,6 +267,9 @@ impl ChatSession {
             "/connect" | "/integrations" | "/link" => {
                 self.cmd_connect(arg1, arg2).await?;
             }
+            "/remote" => {
+                self.cmd_remote(arg1).await?;
+            }
             "/mcp" => {
                 self.cmd_mcp(rest).await?;
             }
@@ -238,10 +278,22 @@ impl ChatSession {
                     terminal_ui::is_interactive(),
                     "The dashboard requires a terminal"
                 );
-                crate::tui::run_tui(&self.config, &self.db, self.faux).await?;
+                crate::tui::run_dashboard(
+                    &self.config,
+                    &self.db,
+                    self.faux,
+                    self.console.is_none(),
+                )
+                .await?;
+                if self.console.is_some() {
+                    terminal_ui::print_chat_home(
+                        self.mode_label(),
+                        &self.config.drafting_llm.model,
+                    )?;
+                }
             }
             "/unlink" => {
-                let service = arg1.context("Usage: /unlink telegram")?;
+                let service = arg1.context("Usage: /unlink <gmail|telegram>")?;
                 crate::link::unlink(&mut self.config, &self.config_path, service).await?;
                 self.refresh().await?;
             }
@@ -326,32 +378,106 @@ impl ChatSession {
     // ── Slash command handlers ──────────────────────────────────────
 
     async fn cmd_connect(&mut self, app: Option<&str>, chat: Option<&str>) -> Result<()> {
-        if let Some(app) = app {
-            anyhow::ensure!(
-                app.eq_ignore_ascii_case("telegram"),
-                "Choose Telegram with /connect telegram"
-            );
-        } else if terminal_ui::is_interactive() {
-            let status = if self.config.telegram.enabled {
-                "Telegram · connected"
-            } else {
-                "Telegram"
-            };
-            if terminal_ui::choose("Connect an app", &[("1", status)], 0)?.is_none() {
+        let app = match app {
+            Some(app) => app,
+            None if terminal_ui::is_interactive() => {
+                let options = [
+                    (
+                        "telegram",
+                        if self.config.telegram.enabled {
+                            "Telegram · connected"
+                        } else {
+                            "Telegram · updates and approvals"
+                        },
+                    ),
+                    (
+                        "gmail",
+                        if self.config.gmail.enabled {
+                            "Gmail · connected"
+                        } else {
+                            "Gmail · send approved outreach and track replies"
+                        },
+                    ),
+                ];
+                let Some(index) = terminal_ui::choose("Connect an app", &options, 0)? else {
+                    return Ok(());
+                };
+                options[index].0
+            }
+            None => {
+                println!("Available apps: Telegram and Gmail. Use /connect telegram or /connect gmail in a terminal.");
                 return Ok(());
             }
-        } else {
-            println!("Available app: Telegram. Run /connect telegram in a terminal to pair.");
-            return Ok(());
+        };
+        anyhow::ensure!(!self.faux, "Open a regular chat to connect an app");
+        match app.to_ascii_lowercase().as_str() {
+            "telegram" => {
+                let chat_id = chat
+                    .map(str::parse::<i64>)
+                    .transpose()
+                    .context("Telegram chat ID must be an integer")?;
+                crate::link::telegram(&mut self.config, &self.config_path, chat_id).await?;
+                println!("Use /remote to keep receiving Telegram updates after closing chat.");
+            }
+            "gmail" => {
+                anyhow::ensure!(chat.is_none(), "Usage: /connect gmail");
+                settings::setup(&mut self.config, &self.config_path, Some("gmail")).await?;
+            }
+            _ => anyhow::bail!("Choose Telegram or Gmail with /connect"),
         }
-        anyhow::ensure!(!self.faux, "Open a regular chat to connect Telegram");
-        let chat_id = chat
-            .map(str::parse::<i64>)
-            .transpose()
-            .context("Telegram chat ID must be an integer")?;
-        crate::link::telegram(&mut self.config, &self.config_path, chat_id).await?;
-        println!("Keep the agent service running to receive Telegram updates.");
         self.refresh().await
+    }
+
+    async fn cmd_remote(&mut self, value: Option<&str>) -> Result<()> {
+        let current = service::background_enabled(&self.db).await?;
+        let enabled = match value {
+            Some("true") => true,
+            Some("false") => false,
+            Some(_) => anyhow::bail!("Usage: /remote [true|false]"),
+            None if self.console.is_some() => {
+                let choices = [
+                    (
+                        "true",
+                        "True · keep running on this computer after closing chat",
+                    ),
+                    ("false", "False · run while a Get Hired console is open"),
+                ];
+                let Some(index) =
+                    terminal_ui::choose("Run in background", &choices, usize::from(!current))?
+                else {
+                    return Ok(());
+                };
+                index == 0
+            }
+            None => {
+                println!(
+                    "Background mode is {current}. Set it from an interactive Get Hired console."
+                );
+                return Ok(());
+            }
+        };
+        anyhow::ensure!(
+            self.console.is_some(),
+            "Change background mode from an interactive Get Hired console"
+        );
+        anyhow::ensure!(
+            !service::supervised_service_active(&self.database_path)?,
+            "This workspace is already running under a separately started service. Stop that service to manage its lifetime from chat."
+        );
+        self.start_worker().await?;
+        service::set_background(&self.db, enabled).await?;
+        println!(
+            "{}",
+            if enabled {
+                "Background mode enabled. Scheduled work and connected Telegram updates continue while this computer is awake."
+            } else {
+                "Background mode disabled. The agent stops after the last console closes."
+            }
+        );
+        if self.profile.is_none() {
+            println!("Add your profile to start scheduled work.");
+        }
+        Ok(())
     }
 
     async fn cmd_mcp(&mut self, arguments: &str) -> Result<()> {
@@ -402,7 +528,7 @@ impl ChatSession {
             "Start the workspace server with get-hired mcp serve in its own process"
         );
         anyhow::ensure!(
-            !self.faux || !matches!(action, McpAction::Test { .. }),
+            !self.offline() || !matches!(action, McpAction::Test { .. }),
             "Open a regular chat to test a live MCP connection"
         );
         crate::mcp_command::run(action, &self.config_path, &mut self.config).await
@@ -448,7 +574,7 @@ impl ChatSession {
         let parsing = if matches!(extension.as_str(), "json" | "toml") {
             None
         } else {
-            Some(if self.faux {
+            Some(if self.offline() {
                 self.provider()?
             } else {
                 crate::profile::build_resume_provider(&self.config.drafting_llm)?
@@ -685,7 +811,7 @@ impl ChatSession {
         println!("\n  Config path: {}", self.config_path.display());
         println!(
             "  Session: {}",
-            if self.faux {
+            if self.offline() {
                 "offline faux (all actions simulated)"
             } else {
                 "configured providers"
@@ -708,7 +834,7 @@ impl ChatSession {
             get_hired_store::repos::LearningRepo::state(pool, "service:paused"),
             OpportunityRepo::recent(pool, 3),
         )?;
-        let mode = if self.faux || self.config.dry_run || self.config.safety.dry_run {
+        let mode = if self.offline() || self.config.dry_run || self.config.safety.dry_run {
             "dry run"
         } else {
             "live, approvals required"
@@ -782,7 +908,7 @@ impl ChatSession {
                 .all(|flag| matches!(*flag, "--faux" | "--dry-run")),
             "Usage: /run [--faux] [--dry-run]"
         );
-        let faux = self.faux || flags.contains(&"--faux");
+        let faux = self.offline() || flags.contains(&"--faux");
         let mut config = self.config.clone();
         if flags.contains(&"--dry-run") {
             config.apply_cli_overrides(true);
@@ -1416,26 +1542,62 @@ pub async fn run_chat_with_path(
     faux: bool,
     config_path: Option<&str>,
 ) -> Result<()> {
-    let mut session = ChatSession::new(config, faux, config_path).await?;
+    run_chat_with_options(config, faux, config_path, false).await
+}
+
+pub async fn run_chat_with_options(
+    config: AppConfig,
+    faux: bool,
+    config_path: Option<&str>,
+    force_dry_run: bool,
+) -> Result<()> {
     let interactive = terminal_ui::is_interactive();
-    let mode = if faux {
-        "Offline demo"
-    } else if session.config.dry_run || session.config.safety.dry_run {
-        "Dry run"
-    } else {
-        "Live · approvals required"
-    };
+    let mut session = ChatSession::new(config, faux, config_path).await?;
+    session.force_dry_run = force_dry_run;
+    let _screen = interactive
+        .then(terminal_ui::SessionScreen::enter)
+        .transpose()?;
     if interactive {
-        let model = if faux {
-            "Faux"
+        session.console = Some(ConsoleLease::acquire(&session.database_path)?);
+        if !faux
+            && session.profile.is_none()
+            && LearningRepo::state(session.db.pool(), "setup:completed")
+                .await?
+                .is_none()
+        {
+            match terminal_ui::welcome()? {
+                terminal_ui::WelcomeAction::Configure => {
+                    let result = tokio::select! {
+                        signal = tokio::signal::ctrl_c() => { signal?; return Ok(()); }
+                        result = settings::setup(&mut session.config, &session.config_path, Some("onboarding")) => result,
+                    };
+                    match result {
+                        Ok(()) => {
+                            LearningRepo::set_state(session.db.pool(), "setup:completed", "true")
+                                .await?
+                        }
+                        Err(error) if error.is::<terminal_ui::Interrupted>() => return Ok(()),
+                        Err(error) => eprintln!("{error:#}"),
+                    }
+                    session.refresh().await?;
+                }
+                terminal_ui::WelcomeAction::Chat => {}
+                terminal_ui::WelcomeAction::Exit => return Ok(()),
+            }
+        }
+        let model = if session.offline() {
+            "Offline model"
         } else {
             &session.config.drafting_llm.model
         };
-        terminal_ui::print_chat_home(mode, model)?;
+        terminal_ui::print_chat_home(session.mode_label(), model)?;
+        if let Err(error) = session.start_worker().await {
+            eprintln!("{error:#}");
+        }
     } else {
         println!("{BANNER}");
         println!("Config: {}", session.config_path.display());
-        println!("Mode: {mode}");
+        println!("Mode: {}", session.mode_label());
     }
 
     let mut history = Vec::new();
@@ -1457,9 +1619,18 @@ pub async fn run_chat_with_path(
             history.push(input.clone());
         }
 
-        match session.process_input(&input).await {
+        let result = if interactive {
+            tokio::select! {
+                signal = tokio::signal::ctrl_c() => { signal?; break; }
+                result = session.process_input(&input) => result,
+            }
+        } else {
+            session.process_input(&input).await
+        };
+        match result {
             Ok(LoopAction::Quit) => break,
             Ok(LoopAction::Continue) => {}
+            Err(error) if error.is::<terminal_ui::Interrupted>() => break,
             Err(e) => {
                 eprintln!("Error: {:#}", e);
             }
@@ -1562,7 +1733,9 @@ mod tests {
             "/settings",
             "/model",
             "/link telegram",
-            "/unlink telegram",
+            "/unlink <gmail|telegram>",
+            "/connect [gmail|telegram]",
+            "/remote [true|false]",
             "/links",
             "/run",
             "/approve",

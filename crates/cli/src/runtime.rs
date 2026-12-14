@@ -95,7 +95,7 @@ pub fn build_email_sender(config: &AppConfig, faux: bool) -> Result<Arc<dyn Emai
     } else if config.dry_run || faux {
         Ok(Arc::new(MockEmailSender::new()))
     } else {
-        Ok(Arc::new(GmailClient::new(config.gmail.clone())?))
+        Ok(Arc::new(GmailClient::new(Default::default())?))
     }
 }
 
@@ -186,6 +186,7 @@ pub async fn build_pipeline(
     faux: bool,
     override_channel: Option<Arc<dyn Channel>>,
 ) -> Result<(Arc<Pipeline>, Option<Arc<TelegramChannel>>)> {
+    let faux = faux || config.offline_demo();
     let mut effective_config = config.clone();
     if faux {
         effective_config.apply_cli_overrides(true);

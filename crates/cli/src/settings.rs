@@ -19,6 +19,10 @@ pub trait Prompter {
     fn ask(&mut self, label: &str, default: Option<&str>) -> Result<String>;
     fn secret(&mut self, label: &str) -> Result<String>;
 
+    fn model_id(&mut self, label: &str, suggested: &str) -> Result<String> {
+        self.ask(label, Some(suggested))
+    }
+
     fn choose(&mut self, label: &str, choices: &[(&str, &str)], default: &str) -> Result<String> {
         for (value, description) in choices {
             println!("  {value}  {description}");
@@ -34,6 +38,24 @@ impl Prompter for TerminalPrompt {
     }
     fn secret(&mut self, label: &str) -> Result<String> {
         prompt_secret(label)
+    }
+
+    fn model_id(&mut self, label: &str, suggested: &str) -> Result<String> {
+        if !crate::terminal_ui::is_interactive() {
+            return self.ask(label, Some(suggested));
+        }
+        let current = format!("Use {suggested}");
+        match self
+            .choose(
+                label,
+                &[("default", &current), ("custom", "Enter a model ID")],
+                "default",
+            )?
+            .as_str()
+        {
+            "custom" => self.ask(label, Some(suggested)),
+            _ => Ok(suggested.to_string()),
+        }
     }
 
     fn choose(&mut self, label: &str, choices: &[(&str, &str)], default: &str) -> Result<String> {
@@ -59,8 +81,13 @@ pub fn prompt(label: &str, default: Option<&str>) -> Result<String> {
         None => print!("{label}: "),
     }
     io::stdout().flush()?;
-    let mut input = String::new();
-    anyhow::ensure!(io::stdin().read_line(&mut input)?>0,"Input closed; setup stopped. Saved sections are retained. Run setup again from a terminal to continue.");
+    let input = if crate::terminal_ui::is_interactive() {
+        crate::terminal_ui::read_field(false)?
+    } else {
+        let mut input = String::new();
+        anyhow::ensure!(io::stdin().read_line(&mut input)?>0,"Input closed; setup stopped. Saved sections are retained. Run setup again from a terminal to continue.");
+        input
+    };
     let input = input.trim();
     if input.eq_ignore_ascii_case("/cancel") {
         anyhow::bail!("Setup cancelled; saved sections are retained");
@@ -76,44 +103,9 @@ pub fn prompt_secret(label: &str) -> Result<String> {
     if !io::stdin().is_terminal() {
         return prompt(label, None);
     }
-    use crossterm::{
-        event::{read, Event, KeyCode, KeyEventKind, KeyModifiers},
-        terminal::{disable_raw_mode, enable_raw_mode},
-    };
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = disable_raw_mode();
-        }
-    }
     print!("{label} (hidden; Enter keeps an existing value): ");
     io::stdout().flush()?;
-    enable_raw_mode()?;
-    let _restore = Restore;
-    let mut secret = String::new();
-    loop {
-        if let Event::Key(key) = read()? {
-            if key.kind == KeyEventKind::Release {
-                continue;
-            }
-            match key.code {
-                KeyCode::Enter => {
-                    print!("\r\n");
-                    io::stdout().flush()?;
-                    return Ok(secret);
-                }
-                KeyCode::Esc => anyhow::bail!("Secret entry cancelled"),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    anyhow::bail!("Secret entry cancelled")
-                }
-                KeyCode::Backspace => {
-                    secret.pop();
-                }
-                KeyCode::Char(ch) => secret.push(ch),
-                _ => {}
-            }
-        }
-    }
+    crate::terminal_ui::read_field(true)
 }
 
 fn bool_input(value: &str) -> Result<bool> {
@@ -541,6 +533,7 @@ pub async fn setup_with_prompt(
         "6" | "monitoring" => vec!["monitoring"],
         "7" | "telegram" | "channels" => vec!["telegram"],
         "8" | "gmail" => vec!["gmail"],
+        "onboarding" => vec!["models", "profile", "mode"],
         "integrations" => vec!["gmail", "telegram"],
         "9" | "all" => vec!["models", "profile", "sources", "monitoring", "schedule", "safety", "gmail", "telegram"],
         other => anyhow::bail!("Unknown setup section {other}. Use models, profile, sources, schedule, safety, monitoring, gmail, or telegram."),
@@ -552,6 +545,7 @@ pub async fn setup_with_prompt(
             "sources" => "Discovery sources",
             "schedule" => "Schedule",
             "safety" => "Safety",
+            "mode" => "Delivery mode",
             "monitoring" => "Profile monitoring",
             "gmail" => "Gmail (optional)",
             "telegram" => "Telegram (optional)",
@@ -570,6 +564,26 @@ pub async fn setup_with_prompt(
             "sources" => setup_sources(config, path, p)?,
             "schedule" => setup_schedule(config, path, p)?,
             "safety" => setup_safety(config, path, p)?,
+            "mode" => {
+                let mut next = config.clone();
+                next.dry_run = p.choose(
+                    "Choose how approved actions are delivered",
+                    &[
+                        (
+                            "dry",
+                            "Dry run · search real jobs and simulate approved sends",
+                        ),
+                        ("live", "Live · send or submit only after your approval"),
+                    ],
+                    if config.dry_run || config.safety.dry_run {
+                        "dry"
+                    } else {
+                        "live"
+                    },
+                )? == "dry";
+                next.safety.dry_run = next.dry_run;
+                persist(config, next, path, None)?;
+            }
             "monitoring" => setup_monitoring(config, path, p)?,
             "gmail" => setup_gmail(config, path, p).await?,
             "telegram" => {
@@ -620,13 +634,19 @@ async fn setup_gmail(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) 
     );
     let email = p.ask("Gmail sender address", next.gmail.sender_email.as_deref())?;
     anyhow::ensure!(email.contains('@'), "Enter a valid Gmail sender address");
-    next.gmail.sender_email = Some(email);
-    next.gmail.enabled = next.gmail.refresh_token.is_some();
-    if next.gmail.redirect_port == 0 {
-        next.gmail.redirect_port = 8765;
+    if !next
+        .gmail
+        .sender_email
+        .as_ref()
+        .is_some_and(|saved| saved.eq_ignore_ascii_case(&email))
+        || next.gmail.client_secret != config.gmail.client_secret
+    {
+        next.gmail.refresh_token = None;
     }
+    next.gmail.sender_email = Some(email);
+    next.gmail.enabled &= next.gmail.refresh_token.is_some();
     persist(config, next, path, None)?;
-    if ask_bool(p, "Open browser for Gmail OAuth consent now?", true)? {
+    if ask_bool(p, "Generate a Google consent link now?", true)? {
         let client = get_hired_outreach::GmailClient::new(config.gmail.clone())?;
         let token = client.run_local_oauth_flow().await?;
         let mut next = config.clone();
@@ -635,9 +655,7 @@ async fn setup_gmail(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter) 
         persist(config, next, path, None)?;
         println!("Gmail authorized. Delivery still requires approval and respects dry-run.");
     } else {
-        println!(
-            "Gmail client saved. Run /setup gmail later to authorize; no email has been sent."
-        );
+        println!("Gmail client saved. Run /connect gmail later to authorize.");
     }
     Ok(())
 }
@@ -724,7 +742,7 @@ async fn configure_model(
     } else {
         model_default(provider, role)
     };
-    cfg.model = p.ask(&format!("{role} model tag or ID"), Some(default))?;
+    cfg.model = p.model_id(&format!("Choose the {role} model"), default)?;
     if provider == "ollama" {
         cfg.base_url = Some(
             p.ask(
@@ -807,9 +825,9 @@ async fn setup_models(config: &mut AppConfig, path: &Path, p: &mut dyn Prompter)
     let selection = p.choose(
         "Model setup",
         &[
-            ("1", "Local Ollama"),
-            ("2", "Hosted API"),
-            ("3", "Offline demo"),
+            ("1", "Local Ollama · run a model on your computer"),
+            ("2", "Hosted API · use your provider and API key"),
+            ("3", "Offline demo · use sample data and simulated actions"),
         ],
         default,
     )?;

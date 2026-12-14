@@ -265,8 +265,20 @@ async fn main() -> Result<()> {
         Commands::Init { path, quiet } => cmd_init(&path, cfg_path, &config, quiet).await,
         Commands::Profile { action } => cmd_profile(action, &config).await,
         Commands::Sources { action } => cmd_sources(action, cfg_path, &mut config).await,
-        Commands::Serve { foreground, faux } => {
-            cmd_serve(foreground, faux, &config, cfg_path, cli.dry_run).await
+        Commands::Serve {
+            foreground,
+            console_managed,
+            faux,
+        } => {
+            cmd_serve(
+                foreground,
+                faux,
+                &config,
+                cfg_path,
+                cli.dry_run,
+                console_managed,
+            )
+            .await
         }
         Commands::Run {
             stages,
@@ -282,7 +294,7 @@ async fn main() -> Result<()> {
         Commands::Status => cmd_status(&config).await,
         Commands::Dashboard { faux } => cmd_tui(faux, &config).await,
         Commands::Tui { faux } | Commands::Chat { faux } => {
-            chat::run_chat_with_path(config, faux, cfg_path).await
+            chat::run_chat_with_options(config, faux, cfg_path, cli.dry_run).await
         }
         Commands::Llm { action } => cmd_llm(action, cfg_path, &mut config).await,
         Commands::Telegram { action } => cmd_telegram(action, cfg_path, &mut config).await,
@@ -647,8 +659,15 @@ async fn cmd_serve(
     initial: &AppConfig,
     config_path: Option<&str>,
     force_dry_run: bool,
+    console_managed: bool,
 ) -> Result<()> {
-    let _service_lock = get_hired_cli::service::ServiceLock::acquire(&initial.database_path)?;
+    use get_hired_cli::service;
+    let shutdown = service::shutdown_signal()?;
+    tokio::pin!(shutdown);
+    let _service_lock = service::ServiceLock::acquire(&initial.database_path)?;
+    let _managed_marker = console_managed
+        .then(|| service::managed_marker(&initial.database_path))
+        .transpose()?;
     if !foreground {
         println!("Running in foreground. Launchers can enable supervised background startup.");
     }
@@ -660,12 +679,13 @@ async fn cmd_serve(
             ProfileRepo::load(db.pool()).await?.is_some(),
             "Ingest a profile before starting serve"
         );
-        let (pipeline, tg_opt) = runtime::build_pipeline(&config, &db, faux, None).await?;
+        let offline = faux || config.offline_demo();
+        let (pipeline, tg_opt) = runtime::build_pipeline(&config, &db, offline, None).await?;
 
         println!("Starting get-hired agent server...");
         println!("   Database:       {}", config.database_path);
         println!("   Dry-run:        {}", config.dry_run);
-        println!("   Faux mode:      {}", faux);
+        println!("   Faux mode:      {offline}");
         println!("   Discover cron:  {}", config.schedule.discover_cron);
         println!("   Track cron:     {}", config.schedule.track_cron);
         println!("   Digest cron:    {}", config.schedule.digest_cron);
@@ -686,7 +706,7 @@ async fn cmd_serve(
             }
         );
 
-        let monitor_task = if !faux
+        let monitor_task = if !offline
             && (config.monitoring.github_enabled || !config.monitoring.resume_paths.is_empty())
         {
             Some(get_hired_cli::monitoring::spawn(config.clone(), db.clone()))
@@ -738,7 +758,8 @@ async fn cmd_serve(
             Worker(String),
         }
         let reason = tokio::select! {
-            result = get_hired_cli::service::shutdown_signal() => { result?; EpochExit::Stop },
+            _ = &mut shutdown => EpochExit::Stop,
+            _ = service::wait_for_console_shutdown(&db, &config.database_path), if console_managed => EpochExit::Stop,
             next = get_hired_cli::service::wait_for_configuration(path.clone(), &config, force_dry_run) => EpochExit::Reload(Box::new(next)),
             result = async { if let Some(handle) = &mut monitor_task { handle.await } else { futures::future::pending().await } } => EpochExit::Worker(format!("Profile monitor stopped unexpectedly: {result:?}")),
             result = async { if let Some(handle) = &mut tg_poll_handle { handle.await } else { futures::future::pending().await } } => EpochExit::Worker(format!("Telegram polling stopped unexpectedly: {result:?}")),
@@ -1286,13 +1307,16 @@ async fn cmd_gmail(
             client_secret,
             sender_email,
         } => {
+            if config.gmail.client_id.as_deref() != Some(&client_id)
+                || config.gmail.client_secret.as_deref() != Some(&client_secret)
+                || config.gmail.sender_email.as_deref() != Some(&sender_email)
+            {
+                config.gmail.refresh_token = None;
+                config.gmail.enabled = false;
+            }
             config.gmail.client_id = Some(client_id);
             config.gmail.client_secret = Some(client_secret);
             config.gmail.sender_email = Some(sender_email.clone());
-            config.gmail.enabled = true;
-            if config.gmail.redirect_port == 0 {
-                config.gmail.redirect_port = 8765;
-            }
             let saved = config.save(cli_cfg)?;
             println!(
                 "Saved Gmail OAuth2 client settings for {} in {}",

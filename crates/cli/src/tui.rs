@@ -268,25 +268,51 @@ async fn load_detail(db: &Database, opp_id: &str) -> OpportunityDetail {
 
 /// Launch the interactive ratatui TUI dashboard.
 pub async fn run_tui(config: &AppConfig, db: &Database, faux: bool) -> Result<()> {
+    run_dashboard(config, db, faux, true).await
+}
+
+pub(crate) async fn run_dashboard(
+    config: &AppConfig,
+    db: &Database,
+    faux: bool,
+    own_screen: bool,
+) -> Result<()> {
     let mut state = TuiState::load(db).await?;
     let mut review_config = config.clone();
     review_config.mcp.enabled = false;
     let (pipeline, _) = runtime::build_pipeline(&review_config, db, faux, None).await?;
 
     enable_raw_mode()?;
-    let _screen = RestoreScreen;
+    let _screen = RestoreScreen(own_screen);
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    if own_screen {
+        execute!(stdout, EnterAlternateScreen)?;
+    }
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-    event_loop(&mut terminal, config, db, &pipeline, &mut state, faux).await
+    let result = event_loop(&mut terminal, config, db, &pipeline, &mut state, faux).await;
+    if !own_screen {
+        terminal.clear()?;
+        execute!(terminal.backend_mut(), crossterm::cursor::MoveTo(0, 0))?;
+    }
+    if own_screen
+        && result
+            .as_ref()
+            .is_err_and(|error| error.is::<crate::terminal_ui::Interrupted>())
+    {
+        return Ok(());
+    }
+    result
 }
 
-struct RestoreScreen;
+struct RestoreScreen(bool);
 
 impl Drop for RestoreScreen {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        if self.0 {
+            let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        }
+        let _ = execute!(io::stdout(), crossterm::cursor::Show);
     }
 }
 
@@ -349,7 +375,7 @@ async fn event_loop(
                 }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 if ctrl && key.code == KeyCode::Char('c') {
-                    return Ok(());
+                    return Err(crate::terminal_ui::Interrupted.into());
                 }
                 if let Some(menu) = palette.as_mut() {
                     match key.code {
