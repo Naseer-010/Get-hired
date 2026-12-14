@@ -49,6 +49,18 @@ impl LearningRepo {
             .bind(key).bind(value).execute(pool).await?;
         Ok(())
     }
+
+    pub async fn remember_chat_note(
+        pool: &Pool<Sqlite>,
+        key: &str,
+        note: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query(
+            "INSERT INTO monitor_state(key,value) VALUES(?,json_array(?)) \
+             ON CONFLICT(key) DO UPDATE SET value=json_insert(value,'$[#]',?),updated_at=datetime('now') \
+             WHERE json_array_length(value)<16 AND NOT EXISTS (SELECT 1 FROM json_each(value) WHERE json_each.value=?)",
+        ).bind(key).bind(note).bind(note).bind(note).execute(pool).await?.rows_affected() > 0)
+    }
     /// Evidence and checkpoint commit together; repeat observations keep stable evidence IDs.
     pub async fn observe(
         pool: &Pool<Sqlite>,
