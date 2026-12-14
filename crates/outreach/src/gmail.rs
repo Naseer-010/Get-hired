@@ -10,7 +10,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tracing::{debug, info, instrument};
@@ -21,7 +22,8 @@ use get_hired_core::approval::Approved;
 const GMAIL_API_BASE: &str = "https://gmail.googleapis.com/gmail/v1";
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+const GMAIL_SCOPE: &str =
+    "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly";
 
 /// OAuth2 credentials and sender identity for Gmail API access.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,6 +70,11 @@ pub trait EmailSender: Send + Sync {
         false
     }
 
+    /// Whether the adapter is available to deliver a real message.
+    fn can_deliver(&self) -> bool {
+        true
+    }
+
     /// Send an email. Requires an [`Approved<EmailPayload>`] token minted by `ApprovalGate`.
     async fn send_email(&self, approved: Approved<EmailPayload>) -> anyhow::Result<SendReceipt>;
 
@@ -100,7 +107,12 @@ impl GmailClient {
     }
 
     /// Build Google's OAuth2 authorization URL for `http://127.0.0.1:<port>/callback`.
-    pub fn authorization_url(&self, redirect_uri: &str) -> anyhow::Result<String> {
+    fn authorization_url(
+        &self,
+        redirect_uri: &str,
+        state: &str,
+        verifier: &str,
+    ) -> anyhow::Result<String> {
         let client_id = self
             .config
             .client_id
@@ -115,16 +127,26 @@ impl GmailClient {
             .append_pair("response_type", "code")
             .append_pair("scope", GMAIL_SCOPE)
             .append_pair("access_type", "offline")
-            .append_pair("prompt", "consent");
+            .append_pair("prompt", "consent")
+            .append_pair("state", state)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair(
+                "code_challenge",
+                &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)),
+            );
+        if let Some(email) = &self.config.sender_email {
+            url.query_pairs_mut().append_pair("login_hint", email);
+        }
 
         Ok(url.to_string())
     }
 
     /// Exchange an OAuth2 authorization `code` for an access + refresh token pair.
-    pub async fn exchange_code(
+    async fn exchange_code(
         &self,
         code: &str,
         redirect_uri: &str,
+        verifier: &str,
     ) -> anyhow::Result<OAuthTokenResponse> {
         let client_id = self
             .config
@@ -146,14 +168,13 @@ impl GmailClient {
                 ("client_secret", client_secret),
                 ("redirect_uri", redirect_uri),
                 ("grant_type", "authorization_code"),
+                ("code_verifier", verifier),
             ])
             .send()
             .await?;
 
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("Google OAuth2 code exchange failed ({}): {}", status, body);
+            anyhow::bail!("Google OAuth2 code exchange failed ({})", resp.status());
         }
 
         let token: OAuthTokenResponse = resp.json().await?;
@@ -165,41 +186,43 @@ impl GmailClient {
     /// Prints the consent URL, waits for Google's redirect to `127.0.0.1:<port>/callback`,
     /// exchanges the code, and returns the `refresh_token`.
     pub async fn run_local_oauth_flow(&self) -> anyhow::Result<String> {
-        let port = if self.config.redirect_port == 0 {
-            8765
-        } else {
-            self.config.redirect_port
-        };
-        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-        let actual_port = listener.local_addr()?.port();
-        let redirect_uri = format!("http://127.0.0.1:{}/callback", actual_port);
-        let auth_url = self.authorization_url(&redirect_uri)?;
-
-        println!(
-            "\nOpen this URL in your browser to authorize Gmail:\n\n  {}\n",
-            auth_url
+        let listener = TcpListener::bind(("127.0.0.1", self.config.redirect_port)).await?;
+        let redirect_uri = format!(
+            "http://127.0.0.1:{}/callback",
+            listener.local_addr()?.port()
         );
-        println!("Waiting for OAuth2 callback on {} ...", redirect_uri);
+        let state = uuid::Uuid::new_v4().simple().to_string();
+        let verifier = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let auth_url = self.authorization_url(&redirect_uri, &state, &verifier)?;
 
-        let (mut socket, _) = listener.accept().await?;
-        let mut buf = [0u8; 4096];
-        let n = socket.read(&mut buf).await?;
-        let req_text = String::from_utf8_lossy(&buf[..n]);
-        let code = extract_code_from_http_request(&req_text).ok_or_else(|| {
-            anyhow::anyhow!("OAuth2 callback did not include an authorization code")
+        println!("\nOpen this URL in your browser to authorize Gmail:\n\n  {auth_url}\n");
+        println!("Waiting for Google consent for up to three minutes. Ctrl+C cancels.");
+        let code = tokio::time::timeout(
+            Duration::from_secs(180),
+            wait_for_callback(listener, &state),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Gmail consent timed out. Run /connect gmail to retry."))??;
+        let token = self.exchange_code(&code, &redirect_uri, &verifier).await?;
+        let refresh_token = token.refresh_token.ok_or_else(|| {
+            anyhow::anyhow!("Google did not return a refresh token. Grant consent and retry.")
         })?;
 
-        let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
-            <html><body><h2>get-hired Gmail authorization complete!</h2>\
-            <p>You may close this browser tab and return to your terminal.</p></body></html>";
-        let _ = socket.write_all(html.as_bytes()).await;
-
-        let token_resp = self.exchange_code(&code, &redirect_uri).await?;
-        token_resp.refresh_token.ok_or_else(|| {
-            anyhow::anyhow!(
-                "Google did not return a refresh_token; ensure prompt=consent and retry"
-            )
-        })
+        // Verify the linked account before enabling Gmail or persisting the refresh token.
+        let mut config = self.config.clone();
+        config.refresh_token = Some(refresh_token.clone());
+        let email = GmailClient::new(config)?.verify_profile().await?;
+        if let Some(expected) = &self.config.sender_email {
+            anyhow::ensure!(
+                expected.eq_ignore_ascii_case(&email),
+                "Google authorized {email}. Sign in as {expected} and retry."
+            );
+        }
+        Ok(refresh_token)
     }
 
     /// Obtain a valid bearer access token, refreshing from `refresh_token` when expired.
@@ -247,9 +270,7 @@ impl GmailClient {
             .await?;
 
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("Google OAuth2 token refresh failed ({}): {}", status, body);
+            anyhow::bail!("Google OAuth2 token refresh failed ({})", resp.status());
         }
 
         let token_resp: OAuthTokenResponse = resp.json().await?;
@@ -270,9 +291,7 @@ impl GmailClient {
         let url = format!("{}/users/me/profile", self.api_base);
         let resp = self.http.get(&url).bearer_auth(&token).send().await?;
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("Gmail profile check failed ({}): {}", status, body);
+            anyhow::bail!("Gmail profile check failed ({})", resp.status());
         }
         let profile: GmailProfileResponse = resp.json().await?;
         Ok(profile.email_address)
@@ -293,6 +312,16 @@ pub fn encode_mime_base64url(payload: &EmailPayload) -> String {
 
 #[async_trait]
 impl EmailSender for GmailClient {
+    fn can_deliver(&self) -> bool {
+        [
+            &self.config.client_id,
+            &self.config.client_secret,
+            &self.config.refresh_token,
+        ]
+        .iter()
+        .all(|value| value.as_deref().is_some_and(|text| !text.trim().is_empty()))
+    }
+
     #[instrument(skip(self, approved))]
     async fn send_email(&self, approved: Approved<EmailPayload>) -> anyhow::Result<SendReceipt> {
         let dry_run = approved.is_dry_run();
@@ -397,13 +426,64 @@ pub fn detect_inbound_reply(thread: &GmailThreadResponse, sender_email: &str) ->
     }
 }
 
-fn extract_code_from_http_request(req: &str) -> Option<String> {
-    let first_line = req.lines().next()?;
-    let path_and_query = first_line.split_whitespace().nth(1)?;
-    let full = Url::parse(&format!("http://localhost{}", path_and_query)).ok()?;
-    full.query_pairs()
-        .find(|(k, _)| k == "code")
-        .map(|(_, v)| v.into_owned())
+async fn wait_for_callback(listener: TcpListener, state: &str) -> anyhow::Result<String> {
+    loop {
+        let (mut socket, _) = listener.accept().await?;
+        let mut line = String::new();
+        let received = tokio::time::timeout(
+            Duration::from_secs(3),
+            BufReader::new(&mut socket).take(8192).read_line(&mut line),
+        )
+        .await;
+        let callback = match received {
+            Ok(Ok(_)) => parse_callback(&line, state),
+            _ => None,
+        };
+        let (status, message) = match &callback {
+            Some(Ok(_)) => (
+                "200 OK",
+                "Google returned consent. Return to Get Hired to check the connection.",
+            ),
+            Some(Err(_)) => (
+                "200 OK",
+                "Gmail consent was declined. You may close this tab.",
+            ),
+            None => (
+                "400 Bad Request",
+                "This request did not match the Gmail connection.",
+            ),
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{message}"
+        );
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            socket.write_all(response.as_bytes()),
+        )
+        .await;
+        if let Some(callback) = callback {
+            return callback;
+        }
+    }
+}
+
+fn parse_callback(line: &str, state: &str) -> Option<anyhow::Result<String>> {
+    let mut fields = line.split_whitespace();
+    if fields.next()? != "GET" {
+        return None;
+    }
+    let target = fields.next()?.strip_prefix("/callback?")?;
+    let pairs: HashMap<_, _> = url::form_urlencoded::parse(target.as_bytes()).collect();
+    if pairs.get("state").map(|value| value.as_ref()) != Some(state) {
+        return None;
+    }
+    if pairs.contains_key("error") {
+        return Some(Err(anyhow::anyhow!("Google Gmail consent was declined")));
+    }
+    pairs
+        .get("code")
+        .filter(|code| !code.is_empty())
+        .map(|code| Ok(code.to_string()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -519,6 +599,59 @@ impl EmailSender for MockEmailSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn loopback_ignores_unrelated_callbacks_and_accepts_matching_consent() {
+        use tokio::net::TcpStream;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let callback = tokio::spawn(wait_for_callback(listener, "expected-state"));
+
+        for (request, status) in [
+            ("GET /favicon.ico HTTP/1.1", "400"),
+            ("GET /callback?state=wrong&code=ignored HTTP/1.1", "400"),
+            (
+                "GET /callback?state=expected-state&code=test%2Bcode HTTP/1.1",
+                "200",
+            ),
+        ] {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            socket
+                .write_all(format!("{request}\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+        }
+        assert_eq!(callback.await.unwrap().unwrap(), "test+code");
+    }
+
+    #[test]
+    fn authorization_url_binds_google_consent_to_session_and_permissions() {
+        let client = GmailClient::new(GmailOAuthConfig {
+            client_id: Some("test-desktop-client".into()),
+            sender_email: Some("candidate@example.com".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let url = client
+            .authorization_url("http://127.0.0.1:54321/callback", "state", "verifier")
+            .unwrap();
+        let url = Url::parse(&url).unwrap();
+        let query: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["state"], "state");
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(
+            query["code_challenge"],
+            URL_SAFE_NO_PAD.encode(Sha256::digest(b"verifier"))
+        );
+        assert_eq!(query["login_hint"], "candidate@example.com");
+        assert_eq!(query["scope"], GMAIL_SCOPE);
+        assert!(!client.can_deliver());
+    }
+
     use get_hired_core::approval::{ApprovalDecision, ApprovalGate};
 
     #[test]
