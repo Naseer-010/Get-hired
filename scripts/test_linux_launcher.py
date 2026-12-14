@@ -18,6 +18,7 @@ from package_linux_launcher import ROOT, build
 from package_windows_launcher import source_archive
 
 TEMPLATE = ROOT / 'deploy/linux/launcher.sh'
+BINARY = Path(os.environ.get('GET_HIRED_TEST_BINARY', ROOT / 'target/debug/get-hired')).resolve()
 
 
 class LinuxLauncherTests(unittest.TestCase):
@@ -153,7 +154,7 @@ native() { printf '%s\n' "$*"; }
                 result = self.shell(commands + f'main {mode} --faux')
                 self.assertEqual(result.stdout.strip(), f'{native_command} --faux')
 
-    @unittest.skipUnless((ROOT / 'target/debug/get-hired').is_file(), 'build the native CLI to test resume import')
+    @unittest.skipUnless(BINARY.is_file(), 'build the native CLI to test resume import')
     def test_resume_wizard_recovers_from_empty_openrouter_replies(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import json
@@ -218,10 +219,10 @@ native() { printf '%s\n' "$*"; }
         self.assertEqual(profile['name'], 'Ada Lovelace')
         self.assertEqual(profile['skills'], ['Rust'])
 
-    @unittest.skipUnless((ROOT / 'target/debug/get-hired').is_file(), 'build the native CLI to run launcher integration')
+    @unittest.skipUnless(BINARY.is_file(), 'build the native CLI to run launcher integration')
     def test_installed_console_and_foreground_shutdown_with_actual_faux_binary(self):
         import fcntl
-        binary = ROOT / 'target/debug/get-hired'
+        binary = BINARY
         install = self.root / 'data/get-hired/launcher'
         (install / 'bin').mkdir(parents=True)
         (install / 'bin/get-hired').symlink_to(binary)

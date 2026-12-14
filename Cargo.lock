@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-apply"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-channels"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-llm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-outreach"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1079,6 +1079,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "url",
@@ -1087,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1112,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-plugin-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1127,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-sources"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1144,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "get-hired-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",

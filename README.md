@@ -29,7 +29,7 @@ External services define practical boundaries. GitHub exposes finite, permission
 
 ## Single-file installation: Windows and Linux
 
-Download the file for your system. Each launcher contains the application source, installs prerequisites, builds get-hired, and opens chat. Type `/setup` to configure the parts you need. Git and Docker are optional.
+Download the file for your system. Each launcher contains the application source, installs prerequisites, builds get-hired, and opens the Get Hired console. First-run setup guides you through provider, model, profile, and delivery mode. Git and Docker are optional.
 
 | System | File | Start |
 |---|---|---|
@@ -46,14 +46,14 @@ After setup, use the console to change configuration and connect your phone:
 /setup models
 /model drafting qwen2.5:7b-instruct
 /settings set safety.daily_email_cap 5
-/setup gmail
 /connect
+/remote
 /links
 /status
 /help
 ```
 
-For Telegram, create a bot with BotFather, enter its token at the hidden prompt, then open the one-time pairing link and press Start. Enable the launcher's background service to receive digests and approval cards when the console is closed. Windows uses a sign-in Scheduled Task; Linux uses a systemd user service, with foreground fallback. Keep the machine awake and connected.
+For Telegram, create a bot with BotFather, enter its token at the hidden prompt, then open the one-time pairing link and press Start. Choose True in `/remote` to keep the agent on and receive Telegram updates after closing chat. The worker runs on the same computer, which must stay awake and connected. For startup at sign-in, use the platform launcher’s supervised service.
 
 See the [Windows guide](docs/windows.md), [Linux guide](docs/linux.md) and [interactive CLI guide](docs/interactive-cli.md) for installation, every setup option, credentials, model changes, service controls and troubleshooting. This is get-hired's own interface and model harness.
 
@@ -252,18 +252,11 @@ Approvals, skips, edits, replies, and recorded outcomes influence future matchin
 
 ### 5. Connect Gmail and Telegram
 
-For Gmail, create a Google Cloud project, enable the Gmail API, and create OAuth credentials for a **Desktop app**. The installed-app authorization flow uses a local callback and requests Gmail access for sending and reply tracking.
+For Gmail, enable the Gmail API in Google Cloud and create an OAuth client of type **Desktop app**. In Get Hired, choose Gmail from `/connect`. Enter the client ID, hidden client secret, and sender address. Open the displayed Google consent link and sign in as that sender.
 
-```bash
-get-hired gmail setup \
-  --client-id YOUR_CLIENT_ID.apps.googleusercontent.com \
-  --client-secret YOUR_CLIENT_SECRET \
-  --sender-email you@gmail.com
-get-hired gmail auth
-get-hired gmail test
-```
+The agent keeps drafts in its workspace. Use `/drafts show <id>` to review the recipient, subject, and message, then use `/approve draft <id>` or approve from the Telegram card. Dry run simulates approval. Live mode sends the approved message through Gmail.
 
-The refresh token is saved in your configuration. Protect that file. If your OAuth consent screen is in testing mode or organization policy restricts access, manage token lifetime and permitted users in Google Cloud.
+The refresh token is saved in your protected configuration. Google Cloud controls test-user access and token expiry. Shell equivalents are `get-hired gmail setup`, `get-hired gmail auth`, and `get-hired gmail test`.
 
 For Telegram, create a bot with `@BotFather` and use verified interactive pairing:
 
@@ -380,7 +373,7 @@ Use `get-hired COMMAND --help` for exact flags. IDs are shown by list commands; 
 | `dashboard [--faux]` | Terminal queue, résumé and review dashboard. |
 | `plugins` / `mcp add/list/test/remove/serve` | Inspect extensions and configure research tools. |
 
-Type `/` for the command picker. Use `/setup` for guided settings, `/connect` for Telegram, `/mcp` for tool servers, and `/profile` for your résumé summary. Ask for a search update in chat or open `/dashboard` to review the queue. External actions require explicit approval.
+Type `/` for the command picker. Use `/setup` for guided settings, `/connect` for Gmail and Telegram, `/mcp` for tool servers, and `/profile` for your résumé summary. Ask for a search update in chat or open `/dashboard` to review the queue. External actions require explicit approval.
 
 ## Configuration reference
 

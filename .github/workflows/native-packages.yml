@@ -44,8 +44,7 @@ jobs:
             )
           fi
           python scripts/package_native.py --target ${{ matrix.target }} --binary target/release/${{ matrix.executable }} "${notices[@]}"
-      - if: runner.os == 'Linux'
-        run: python scripts/package_native.py --npm-meta
+      - run: python scripts/package_native.py --npm-meta
       - name: Build the manylinux wheel
         if: runner.os == 'Linux'
         shell: bash
@@ -59,14 +58,15 @@ jobs:
         run: |
           set -euo pipefail
           smoke_dir="$(mktemp -d)"
-          npm_package=(dist/get-hired-cli-${{ matrix.npm_platform }}-*.tgz)
+          npm_package=(dist/get-hired-${{ matrix.npm_platform }}-*.tgz)
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             wheel=(dist/get_hired_cli-*-py3-none-${{ matrix.wheel_platform }}.whl)
           else
             wheel=(dist/get_hired_cli-*-py3-none-manylinux_2_34_x86_64.whl)
           fi
-          npm install --offline --ignore-scripts --no-audit --prefix "$smoke_dir/npm" "$PWD/${npm_package[0]}"
-          node "$smoke_dir/npm/node_modules/get-hired-cli-${{ matrix.npm_platform }}/cli.cjs" --version
+          npm_meta=(dist/get-hired-[0-9]*.tgz)
+          npm install --offline --ignore-scripts --no-audit --prefix "$smoke_dir/npm" "$PWD/${npm_meta[0]}" "$PWD/${npm_package[0]}"
+          node "$smoke_dir/npm/node_modules/get-hired/cli.cjs" --version
           python -m venv "$smoke_dir/python"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             bin="$smoke_dir/python/Scripts"

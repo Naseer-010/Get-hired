@@ -12,9 +12,9 @@ After installing the prerequisites and binary:
 get-hired
 ```
 
-Chat opens by default. Ask about your search, résumé, or interview preparation. Chat uses your current queue status to answer progress questions. Type **/** or press **Ctrl+P** to open the command picker. Use **Up** and **Down** to select, **Enter** to run, **Tab** to insert for editing, and **Esc** to dismiss. Outside the picker, the arrow keys recall recent input.
+On first launch, use the arrow keys and Enter to set up your model, profile, and delivery mode. Then ask about your search, résumé, or interview preparation. Chat uses your current queue status to answer progress questions. Type **/** or press **Ctrl+P** to open the command picker. Use **Up** and **Down** to select, **Enter** to run, **Tab** to insert for editing, and **Esc** to dismiss. Outside the picker, the arrow keys recall recent input.
 
-Choose `/setup` for keyboard selection of sections, model providers, and yes/no options. `/model` offers the current model, a suggested model when available, and custom entry. The composer wraps long prompts and **Shift+Enter** adds a line break in terminals that support it. Use `/exit` to close chat.
+Choose `/setup` for keyboard selection of sections, model providers, and yes/no options. `/model` offers the current model, a suggested model when available, and custom entry. The composer wraps long prompts and **Shift+Enter** adds a line break in terminals that support it. Use `/exit` or **Ctrl+C** to close chat and restore the previous terminal screen.
 
 Ask “Search for jobs that fit my profile” or run `/search`. Chat runs discovery and scoring and shows matching opportunities. Approval commands still control sending and submissions. Open `/dashboard` for opportunities and evidence. Its number keys **1–7** switch views. Press **Esc** to return to chat.
 
@@ -99,13 +99,14 @@ The same controls are available from chat:
 
 | Chat command | Purpose |
 |---|---|
-| `/setup` | Run the full wizard |
+| `/setup` | Choose a setup section |
 | `/setup models` | Configure providers, endpoints, model IDs and context |
 | `/setup profile` | Guided profile/import and career goals |
 | `/setup sources` | Discovery sources and filters |
 | `/setup schedule` | Scheduled work and digest times |
 | `/setup safety` | Dry-run, matching threshold and delivery caps |
-| `/setup gmail` | Gmail client credentials and browser OAuth consent |
+| `/connect` | Choose Gmail or Telegram |
+| `/remote` | Choose whether the local worker stays on after closing chat |
 | `/setup monitoring` | Authorized GitHub/resume observers |
 | `/settings` | Choose a settings section |
 | `/settings get` | Show resolved settings with credentials redacted |
@@ -140,6 +141,12 @@ Settings changes are type-checked before saving. Unknown or invalid keys and uns
 
 Database and data-directory moves are deliberately excluded from live settings edits: stop the agent, migrate its configuration and data together, then restart it against the new location.
 
+## Gmail linking
+
+Enable the Gmail API in your Google Cloud project and create an OAuth client of type **Desktop app**. Run `/connect gmail`, enter your client ID, hidden client secret and sender address, then follow the displayed Google consent link. The connection is saved after Get Hired verifies the Gmail address. If Google Cloud restricts your OAuth app to testing, add the sender to its test users and follow Google's refresh token rules.
+
+Review outreach with `/drafts show <id>` and approve the exact draft with `/approve draft <id>` or its Telegram approval card. Drafts live in the Get Hired workspace. Live mode uses Gmail to send approved mail. Dry run simulates delivery. Use `/unlink gmail` to clear the local connection.
+
 ## Telegram linking
 
 Create a bot using [BotFather](https://t.me/BotFather), then run:
@@ -156,7 +163,7 @@ In chat, open `/connect` and choose **Telegram**. You can also go straight to pa
 
 Paste the BotFather token into the hidden prompt. Open the one-time private-chat link displayed by the agent and press **Start**. The confirmation must match that link and arrive within the pairing window. Successful confirmation saves the authorized chat and enables Telegram.
 
-Keep the agent running to receive Telegram updates. Run `get-hired serve --foreground` in another terminal, or use the Linux launcher's `start` command to enable its user service.
+Use `/remote` to keep the worker and Telegram updates active after closing chat. True keeps it running on the computer that started it. False stops its scheduler after the last console closes. The computer must stay awake and connected. Use the platform launcher's supervised service if you need startup at sign-in.
 
 To configure tool connections, open `/mcp` and choose **Add a stdio server**. Enter the server's name, executable, and arguments. You can list configurations, test a connection, or remove a server from the same picker.
 

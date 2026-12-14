@@ -70,7 +70,7 @@ enabled = false
 
 [gmail]
 enabled = false
-redirect_port = 8765
+redirect_port = 0
 # Configure with gmail setup, then gmail auth; the latter saves refresh_token.
 # client_id = "...apps.googleusercontent.com"
 # client_secret = "..."

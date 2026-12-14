@@ -99,8 +99,8 @@ class PackageTests(unittest.TestCase):
                 manifest = json.load(archive.extractfile("package/package.json"))
                 self.assertEqual(manifest["name"], NAME)
                 self.assertEqual(manifest["optionalDependencies"], {
-                    "get-hired-cli-linux-x64": VERSION,
-                    "get-hired-cli-win32-x64": VERSION,
+                    "get-hired-linux-x64": VERSION,
+                    "get-hired-win32-x64": VERSION,
                 })
                 self.assertTrue(archive.getmember("package/cli.cjs").mode & 0o100)
 

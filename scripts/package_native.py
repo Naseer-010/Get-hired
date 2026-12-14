@@ -18,7 +18,8 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "get-hired-cli"
+NAME = "get-hired"
+PYTHON_DIST = "get-hired-cli"
 PYTHON_NAME = "get_hired_cli"
 SUMMARY = "A terminal career agent for job discovery, ranking and review."
 LICENSE = (ROOT / "LICENSE").read_bytes()
@@ -36,9 +37,11 @@ class Platform:
         return f"{NAME}-{self.npm_os}-x64"
 
 
+WINDOWS = Platform("get-hired.exe", "win32", "win_amd64")
 PLATFORMS = {
     "x86_64-unknown-linux-gnu": Platform("get-hired", "linux", "linux_x86_64"),
-    "x86_64-pc-windows-msvc": Platform("get-hired.exe", "win32", "win_amd64"),
+    "x86_64-pc-windows-msvc": WINDOWS,
+    "x86_64-pc-windows-gnu": WINDOWS,
 }
 
 NPM_ENTRY = b"""#!/usr/bin/env node
@@ -52,7 +55,7 @@ let executable = path.join(__dirname, 'native', runnable);
 if (!fs.existsSync(executable)) {
   const target = process.platform + '-' + process.arch;
   try {
-    executable = require.resolve('get-hired-cli-' + target + '/native/' + runnable);
+    executable = require.resolve('get-hired-' + target + '/native/' + runnable);
   } catch {
     console.error('Get Hired needs its native package for ' + target +
       '. Supported platforms are x64 Linux (glibc) and x64 Windows.');
@@ -92,7 +95,8 @@ def main():
 
 PACKAGE_README = b"""# Get Hired
 
-Run `get-hired setup` to configure your career agent, then `get-hired` to open chat.
+Run `get-hired` in a terminal to set up your model, profile, and delivery mode.
+Use `/connect` to link Gmail or Telegram and `/remote` to choose when scheduled work runs.
 From a native download, run the bundled `get-hired` or `get-hired.exe` from a terminal.
 
 PDF resume import needs Poppler on PATH and DOCX import needs Python 3.
@@ -181,7 +185,7 @@ def python_wheel(output, version, platform, payload, notices=()):
     tag = f"py3-none-{platform.wheel_tag}"
     dist_info = f"{PYTHON_NAME}-{version}.dist-info"
     metadata = (
-        f"Metadata-Version: 2.1\nName: {NAME}\nVersion: {version}\n"
+        f"Metadata-Version: 2.1\nName: {PYTHON_DIST}\nVersion: {version}\n"
         f"Summary: {SUMMARY}\nLicense: MIT\nRequires-Python: >=3.10\n\n"
     )
     wheel = (
