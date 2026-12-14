@@ -88,10 +88,10 @@ pub fn format_draft_approval_card(
     }
 
     let id_str = draft.id.to_string();
-    let approve_label = if is_email {
-        "Approve & Send"
-    } else {
-        "Manual delivery help"
+    let approve_label = match (is_email, dry_run) {
+        (true, true) => "Simulate approval",
+        (true, false) => "Approve & Send",
+        (false, _) => "Manual delivery help",
     };
 
     Outbound {
@@ -101,7 +101,7 @@ pub fn format_draft_approval_card(
             InlineButton {
                 label: approve_label.to_string(),
                 callback_data: if is_email {
-                    format!("approve:{}:{}", id_str, draft.review_token())
+                    format!("approve:{}:{}", id_str, draft.review_card_token(dry_run))
                 } else {
                     format!("manual_dm:{}", id_str)
                 },
@@ -338,7 +338,8 @@ mod tests {
             true,
         );
         assert_eq!(card.buttons.len(), 3);
-        assert_eq!(card.buttons[0].label, "Approve & Send");
+        assert_eq!(card.buttons[0].label, "Simulate approval");
+        assert!(card.buttons[0].callback_data.len() <= 64);
 
         let app = Application {
             id: Id::new(),

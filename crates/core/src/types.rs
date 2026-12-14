@@ -266,6 +266,11 @@ impl Draft {
         .expect("draft serializes");
         format!("{:x}", Sha256::digest(data))[..16].to_string()
     }
+
+    /// Bind a Telegram card to the exact draft revision and delivery mode it displays.
+    pub fn review_card_token(&self, dry_run: bool) -> String {
+        format!("{}{}", self.review_token(), if dry_run { "d" } else { "l" })
+    }
 }
 
 /// Status of a drafted message.
