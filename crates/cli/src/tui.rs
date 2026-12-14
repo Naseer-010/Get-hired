@@ -624,9 +624,7 @@ fn draw_ui(
         let mut tabs = Vec::new();
         let show_all = header.width >= 91;
         for tab in Tab::ALL {
-            let label = if show_all {
-                tab.title()
-            } else if tab == state.active_tab {
+            let label = if show_all || tab == state.active_tab {
                 tab.title()
             } else {
                 ""
