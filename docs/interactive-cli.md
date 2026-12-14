@@ -14,7 +14,13 @@ get-hired
 
 Chat opens by default. Ask about your search, résumé, or interview preparation. Chat uses your current queue status to answer progress questions. Type **/** or press **Ctrl+P** to open the command picker. Use **Up** and **Down** to select, **Enter** to run, **Tab** to insert for editing, and **Esc** to dismiss. Outside the picker, the arrow keys recall recent input.
 
-Choose `/setup` for the section picker and `/profile` to view your résumé summary. Open `/dashboard` for opportunities, detailed résumé sections, and human review. Its number keys **1–7** switch views. Press **Esc** to return to chat.
+Choose `/setup` for keyboard selection of sections, model providers, and yes/no options. `/model` offers the current model, a suggested model when available, and custom entry. The composer wraps long prompts and **Shift+Enter** adds a line break in terminals that support it. Use `/exit` to close chat.
+
+Ask “Search for jobs that fit my profile” or run `/search`. Chat runs discovery and scoring and shows matching opportunities. Approval commands still control sending and submissions. Open `/dashboard` for opportunities and evidence. Its number keys **1–7** switch views. Press **Esc** to return to chat.
+
+`/profile` shows the stored résumé sections and their bullets. Use `/remember <career note>` to save preferences under the current profile across restarts. `/memory` shows them and `/memory clear` clears those notes. The agent reads your structured profile from SQLite.
+
+Give chat a directory with `/files allow <directory>`, then ask it to find a filename or read a text file. The grant lasts for the chat session. Hidden paths and symbolic links are excluded. Before reading up to 8 KiB of UTF-8 text, chat asks whether to share that exact file with the configured model. Use `/files revoke` to remove the grant.
 
 If you downloaded the Linux launcher, run these commands from the directory containing the file. The launcher uses the executable in its private install directory.
 
