@@ -22,12 +22,12 @@ jobs:
             wheel_platform: win_amd64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "26"
           check-latest: true
@@ -77,7 +77,7 @@ jobs:
           fi
           "$bin/python" -m pip install --no-index --no-deps "${wheel[0]}"
           "$bin/get-hired" --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: get-hired-${{ matrix.target }}
           path: dist/*
