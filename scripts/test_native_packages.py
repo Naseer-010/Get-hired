@@ -52,6 +52,7 @@ class PackageTests(unittest.TestCase):
                     binary.write_bytes(contents)
                     standalone, native, npm, wheel = package(output, VERSION, target, binary, [notice])
                     self.assertEqual(standalone.read_bytes(), contents)
+                    self.assertEqual(npm.name, f"nonseer010-get-hired-{platform.npm_os}-x64-{VERSION}.tgz")
                     native_name = f"get-hired-{VERSION}-{target}/{binary.name}"
                     if native.suffix == ".zip":
                         with zipfile.ZipFile(native) as archive:
@@ -62,6 +63,9 @@ class PackageTests(unittest.TestCase):
                             self.assertEqual(archive.getmember(native_name).mode, 0o755)
                     with tarfile.open(npm) as archive:
                         manifest = json.load(archive.extractfile("package/package.json"))
+                        self.assertEqual(manifest["name"], f"@nonseer010/get-hired-{platform.npm_os}-x64")
+                        self.assertEqual(manifest["version"], VERSION)
+                        self.assertEqual(manifest["publishConfig"], {"access": "public"})
                         self.assertEqual(manifest["os"], [platform.npm_os])
                         self.assertEqual(manifest["cpu"], ["x64"])
                         self.assertEqual(manifest["bin"]["get-hired"], "cli.cjs")
@@ -95,12 +99,13 @@ class PackageTests(unittest.TestCase):
     def test_cross_platform_npm_package_installs_matching_optional_binary(self):
         with tempfile.TemporaryDirectory() as directory:
             path = npm_package(Path(directory), VERSION)
+            self.assertEqual(path.name, f"get-hired-{VERSION}.tgz")
             with tarfile.open(path) as archive:
                 manifest = json.load(archive.extractfile("package/package.json"))
                 self.assertEqual(manifest["name"], NAME)
                 self.assertEqual(manifest["optionalDependencies"], {
-                    "get-hired-linux-x64": VERSION,
-                    "get-hired-win32-x64": VERSION,
+                    "@nonseer010/get-hired-linux-x64": VERSION,
+                    "@nonseer010/get-hired-win32-x64": VERSION,
                 })
                 self.assertTrue(archive.getmember("package/cli.cjs").mode & 0o100)
 

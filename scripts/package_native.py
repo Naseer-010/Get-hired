@@ -19,6 +19,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "get-hired"
+NPM_PLATFORM_PREFIX = f"@nonseer010/{NAME}-"
 PYTHON_DIST = "get-hired-cli"
 PYTHON_NAME = "get_hired_cli"
 SUMMARY = "A terminal career agent for job discovery, ranking and review."
@@ -34,7 +35,7 @@ class Platform:
 
     @property
     def npm_name(self):
-        return f"{NAME}-{self.npm_os}-x64"
+        return f"{NPM_PLATFORM_PREFIX}{self.npm_os}-x64"
 
 
 WINDOWS = Platform("get-hired.exe", "win32", "win_amd64")
@@ -44,7 +45,7 @@ PLATFORMS = {
     "x86_64-pc-windows-gnu": WINDOWS,
 }
 
-NPM_ENTRY = b"""#!/usr/bin/env node
+NPM_ENTRY = """#!/usr/bin/env node
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -55,7 +56,7 @@ let executable = path.join(__dirname, 'native', runnable);
 if (!fs.existsSync(executable)) {
   const target = process.platform + '-' + process.arch;
   try {
-    executable = require.resolve('get-hired-' + target + '/native/' + runnable);
+    executable = require.resolve('@@NPM_PLATFORM_PREFIX@@' + target + '/native/' + runnable);
   } catch {
     console.error('Get Hired needs its native package for ' + target +
       '. Supported platforms are x64 Linux (glibc) and x64 Windows.');
@@ -72,7 +73,7 @@ if (child.signal) {
   process.exit(130);
 }
 process.exit(child.status);
-"""
+""".replace("@@NPM_PLATFORM_PREFIX@@", NPM_PLATFORM_PREFIX).encode()
 
 PYTHON_ENTRY = b"""import os
 from pathlib import Path
@@ -165,6 +166,7 @@ def npm_package(output, version, platform=None, payload=()):
     }
     if platform:
         manifest.update(os=[platform.npm_os], cpu=["x64"])
+        manifest["publishConfig"] = {"access": "public"}
         if platform.npm_os == "linux":
             manifest["libc"] = ["glibc"]
     else:
@@ -176,7 +178,8 @@ def npm_package(output, version, platform=None, payload=()):
         ("package/LICENSE", LICENSE, 0o644),
         *((f"package/native/{name}", data, mode) for name, data, mode in payload),
     ]
-    path = output / f"{manifest['name']}-{version}.tgz"
+    tarball_name = manifest["name"].removeprefix("@").replace("/", "-")
+    path = output / f"{tarball_name}-{version}.tgz"
     write_tar(path, artifacts)
     return path
 
