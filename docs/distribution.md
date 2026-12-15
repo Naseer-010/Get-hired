@@ -8,6 +8,8 @@ Prebuilt distributions launch directly. Linux uses an x64 ELF executable named `
 
 Use the [Build release packages workflow](../.github/workflows/native-packages.yml) to build both operating systems on native runners. Download the output artifacts from the completed run. To build locally, run the commands on the relevant target system.
 
+The release workflow tests npm installs with the latest Node.js 26 and npm 12 releases.
+
 On x64 Linux with glibc:
 
 ```sh
@@ -39,40 +41,48 @@ The build writes the standalone executable, a native archive, npm tarball, pip w
 Native Linux archive:
 
 ```sh
-tar xf dist/get-hired-0.1.1-x86_64-unknown-linux-gnu.tar.gz
-./get-hired-0.1.1-x86_64-unknown-linux-gnu/get-hired
+tar xf dist/get-hired-0.1.2-x86_64-unknown-linux-gnu.tar.gz
+./get-hired-0.1.2-x86_64-unknown-linux-gnu/get-hired
 ```
 
 Native Windows archive:
 
 ```powershell
-Expand-Archive .\dist\get-hired-0.1.1-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\get-hired-0.1.1-x86_64-pc-windows-msvc\get-hired.exe
+Expand-Archive .\dist\get-hired-0.1.2-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\get-hired-0.1.2-x86_64-pc-windows-msvc\get-hired.exe
 ```
 
 Use the platform-specific npm tarball for local installs before registry publication:
 
 ```sh
-npm install -g ./dist/get-hired-linux-x64-0.1.1.tgz
+npm install -g ./dist/nonseer010-get-hired-linux-x64-0.1.2.tgz
 get-hired --version
 ```
 
-Use `get-hired-win32-x64-0.1.1.tgz` on Windows.
+Use `nonseer010-get-hired-win32-x64-0.1.2.tgz` on Windows.
 
 For Python, install the wheel that matches your platform, preferably in a virtual environment or through `pipx`:
 
 ```sh
-python3 -m pip install ./dist/get_hired_cli-0.1.1-py3-none-linux_x86_64.whl
+python3 -m pip install ./dist/get_hired_cli-0.1.2-py3-none-linux_x86_64.whl
 get-hired --version
 ```
 
-Windows uses `get_hired_cli-0.1.1-py3-none-win_amd64.whl`. Run `get-hired` in a terminal to open first-run setup.
+Windows uses `get_hired_cli-0.1.2-py3-none-win_amd64.whl`. Run `get-hired` in a terminal to open first-run setup.
 
 PDF imports use the system's Poppler tools and DOCX imports use Python 3. Browser-based application preparation also needs Node.js 20 or newer and Playwright Chromium. The prebuilt packages carry the sidecar's source and lockfile, so you can copy its `sidecar/playwright` directory to a user-controlled location, run `npm ci` and `npx playwright install chromium` there, and set `apply.sidecar_script` to the absolute path of `index.mjs`. Run `get-hired settings set apply.enabled false` if you plan to use the app without browser support. The source launchers still offer dependency setup and service management for their respective platforms.
 
 ## Publish when ready
 
-The workflow only builds downloadable test artifacts. To release to npm, publish both platform tarballs before the matching `get-hired` entry tarball. The entry package depends on the corresponding platform distributions via optional dependencies. For PyPI, use the Windows wheel and the workflow's repaired manylinux wheel. The raw `linux_x86_64` wheel is for direct local installation. If building for PyPI locally, create the manylinux wheel with the same command as CI:
+The workflow builds downloadable artifacts. To release to npm, place both platform tarballs and one copy of the unscoped entry tarball in `dist/`. Publish `@nonseer010/get-hired-linux-x64` and `@nonseer010/get-hired-win32-x64` publicly before publishing `get-hired`. npm uses the entry package's optional dependencies to install the matching platform package.
+
+```sh
+npm publish ./dist/nonseer010-get-hired-linux-x64-0.1.2.tgz --access public
+npm publish ./dist/nonseer010-get-hired-win32-x64-0.1.2.tgz --access public
+npm publish ./dist/get-hired-0.1.2.tgz
+```
+
+For PyPI, use the Windows wheel and the workflow's repaired manylinux wheel. The raw `linux_x86_64` wheel is for direct local installation. If building for PyPI locally, create the manylinux wheel with the same command as CI:
 
 ```sh
 python3 -m pip install auditwheel patchelf
