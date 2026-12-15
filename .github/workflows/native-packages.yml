@@ -29,7 +29,8 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26"
+          check-latest: true
       - run: cargo build --locked --release --bin get-hired
       - run: python scripts/test_native_packages.py
       - name: Package the standalone binary, npm tarball and wheel
@@ -58,14 +59,15 @@ jobs:
         run: |
           set -euo pipefail
           smoke_dir="$(mktemp -d)"
-          npm_package=(dist/get-hired-${{ matrix.npm_platform }}-*.tgz)
+          npm_package=(dist/nonseer010-get-hired-${{ matrix.npm_platform }}-*.tgz)
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             wheel=(dist/get_hired_cli-*-py3-none-${{ matrix.wheel_platform }}.whl)
           else
             wheel=(dist/get_hired_cli-*-py3-none-manylinux_2_34_x86_64.whl)
           fi
           npm_meta=(dist/get-hired-[0-9]*.tgz)
-          npm install --offline --ignore-scripts --no-audit --prefix "$smoke_dir/npm" "$PWD/${npm_meta[0]}" "$PWD/${npm_package[0]}"
+          npm exec --yes --package=npm@12 -- npm install --offline --ignore-scripts --no-audit \
+            --prefix "$smoke_dir/npm" "$PWD/${npm_meta[0]}" "$PWD/${npm_package[0]}"
           node "$smoke_dir/npm/node_modules/get-hired/cli.cjs" --version
           python -m venv "$smoke_dir/python"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
