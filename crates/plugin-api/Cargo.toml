@@ -2,6 +2,7 @@
 name = "get-hired-plugin-api"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Frozen plugin extension API and Model Context Protocol (MCP) integration for get-hired"
 
 [features]

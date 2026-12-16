@@ -2,6 +2,7 @@
 name = "get-hired-pipeline"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 get-hired-core = { workspace = true }

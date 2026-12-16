@@ -2,6 +2,7 @@
 name = "get-hired-store"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 get-hired-core = { workspace = true }
