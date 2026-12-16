@@ -53,7 +53,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # CLI, Config & TUI
 clap = { version = "4", features = ["derive", "env"] }
 figment = { version = "0.10", features = ["toml", "env"] }
-ratatui = "0.29"
+ratatui = "0.30"
 crossterm = "0.28"
 
 # Date/time & UUID
