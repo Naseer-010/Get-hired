@@ -669,7 +669,7 @@ async fn cmd_serve(
         .then(|| service::managed_marker(&initial.database_path))
         .transpose()?;
     if !foreground {
-        println!("Running in foreground. Launchers can enable supervised background startup.");
+        println!("Running in foreground. Use a service manager for supervised startup.");
     }
     let path = AppConfig::resolve_config_path(config_path);
     let mut config = initial.clone();

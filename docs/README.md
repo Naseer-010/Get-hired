@@ -3,7 +3,7 @@
 | Guide | Covers |
 | --- | --- |
 | [Interactive CLI](interactive-cli.md) | Setup, models, console commands and integrations |
-| [Linux](linux.md) · [Windows](windows.md) | Platform setup, launchers and continuous operation |
+| [Linux](linux.md) · [Windows](windows.md) | Platform setup, migration and continuous operation |
 | [Operations](operations.md) | Services, containers, backups and delivery recovery |
 | [Architecture](architecture.md) | Rust crates, state, approval boundaries and extensions |
 | [Verification](verification.md) | Test coverage and integration boundaries |

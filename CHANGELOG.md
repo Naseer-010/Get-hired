@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Moved the landing page into its own repository directory.
-- Generate the Linux and Windows source launchers in `dist/`. Release builds include the launchers and checksums.
+- Make npm the primary install path and retire the Linux and Windows source launchers.
+- Verify the npm global install and an offline search on Linux and Windows in CI.
 - Added a documentation index, contribution templates and dependency update checks.
 - Updated source and future packages to Apache License 2.0.
 

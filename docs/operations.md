@@ -10,7 +10,7 @@
 6. Configure Gmail/Telegram if desired, then enable live delivery only when ready to review it.
 7. Run `serve --foreground` under a supervisor; keep the model server reachable.
 
-The service validates and reloads configuration-file changes automatically, draining approved actions before replacing its workers. Invalid updates retain the working settings. Storage-path and startup-environment changes require a controlled restart. Separate CLI commands load configuration each time. See the [interactive CLI guide](interactive-cli.md) and the single-file [Linux](linux.md) and [Windows](windows.md) launchers.
+The service validates and reloads configuration-file changes automatically, draining approved actions before replacing its workers. Invalid updates retain the working settings. Storage-path and startup-environment changes require a controlled restart. Separate CLI commands load configuration each time. See the [interactive CLI guide](interactive-cli.md) and the [Linux](linux.md) and [Windows](windows.md) setup guides.
 
 Run one agent process per SQLite database. Keep state on a persistent local volume. A process supervisor can restart a failed process; it cannot fix revoked OAuth tokens, unavailable models, expired browser sessions, or a changed employer form.
 

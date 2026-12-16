@@ -25,7 +25,7 @@ get-hired
 
 Use the explicit `0.1.2` version for both platforms. The npm default tag currently points to `0.1.1`, which requests a missing Windows binary package. Version `0.1.2` uses the published scoped binaries. If npm skips optional dependencies, reinstall with `npm install -g --include=optional get-hired@0.1.2`. On Windows, run `where.exe get-hired` to check which install is on your PATH. If PowerShell blocks the script shim, try `get-hired.cmd --version`.
 
-[View on npm](https://www.npmjs.com/package/get-hired) · [Native packages and source launchers](docs/distribution.md) · [Windows guide](docs/windows.md) · [Linux guide](docs/linux.md)
+[View on npm](https://www.npmjs.com/package/get-hired) · [Distribution and package builds](docs/distribution.md) · [Windows guide](docs/windows.md) · [Linux guide](docs/linux.md)
 
 ### Try the offline demo
 
@@ -65,7 +65,7 @@ Run `get-hired setup` or open `/setup` in the console. The wizard guides you thr
 
 JSON and TOML profiles parse locally. Résumé text can be sent to your drafting model for parsing. PDF import needs Poppler's `pdftotext` and a text layer. DOCX import needs Python 3. `--no-embed` allows keyword evidence search without generating embeddings. If you use browser applications, set the profile's `resume_path` to the absolute file to upload.
 
-[Interactive setup guide](docs/interactive-cli.md) · [Gmail linking](docs/interactive-cli.md#gmail-linking) · [Telegram linking](docs/interactive-cli.md#telegram-linking) · [Browser bridge setup](docs/distribution.md#install-a-local-build)
+[Interactive setup guide](docs/interactive-cli.md) · [Gmail linking](docs/interactive-cli.md#gmail-linking) · [Telegram linking](docs/interactive-cli.md#telegram-linking) · [Browser bridge setup](docs/distribution.md#optional-dependencies)
 
 ### Run and review a dry pass
 
@@ -136,7 +136,7 @@ Default schedules use six-field cron expressions in UTC, with seconds first.
 
 Configuration precedence runs from built-in defaults to TOML, environment variables, then explicit CLI flags. Use `get-hired config path` to find the active file. Set `GET_HIRED_CONFIG` or pass `--config` for a separate workspace. Nested overrides use `GET_HIRED__SECTION__KEY`. A running service reloads valid file changes and keeps its last working configuration on validation failure. Storage paths and startup environment changes require a controlled restart.
 
-[Linux user service](docs/operations.md#linux-user-service) · [Windows Scheduled Task](docs/windows.md#continuous-operation) · [Containers](docs/operations.md#containers) · [Backup and upgrade](docs/operations.md#backups-and-upgrades)
+[Linux user service](docs/operations.md#linux-user-service) · [Windows sign-in startup](docs/windows.md#continuous-operation) · [Containers](docs/operations.md#containers) · [Backup and upgrade](docs/operations.md#backups-and-upgrades)
 
 ## Privacy and approvals
 

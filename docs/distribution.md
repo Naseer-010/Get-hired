@@ -1,22 +1,20 @@
-# Native downloads and package builds
+# Distribution and package builds
 
-`Get-Hired-Linux.run` is an executable Bash installer with an embedded source archive. It's given a `.run` suffix so the download is easy to identify. Start it with `bash Get-Hired-Linux.run` or make it executable with `chmod +x`. The Windows `.cmd` bundle uses the corresponding Windows launcher. These launchers build and install the Rust executable and guide system dependency setup.
+## Install the published npm build
 
-Prebuilt distributions launch directly. Linux uses an x64 ELF executable named `get-hired`. Windows uses an x64 console executable named `get-hired.exe`. The npm and pip packages install that same executable behind a `get-hired` command. End users installing a prebuilt package do not need Rust.
-
-## Build source launchers
-
-Build the single-file installers from a source checkout with Python 3. Both
-files go into the ignored `dist/` directory. GitHub release builds attach
-the generated files and SHA-256 checksums to a draft release.
+Use the same version on Windows and Linux x64.
 
 ```sh
-python3 scripts/package_linux_launcher.py
-python3 scripts/package_windows_launcher.py
-bash dist/Get-Hired-Linux.run verify-bundle
+npm install -g get-hired@0.1.2
+get-hired --version
+get-hired
 ```
 
-On Windows run `dist\Get-Hired-Windows.cmd verify-bundle` from Command Prompt.
+The `latest` tag currently resolves to 0.1.1. That wrapper expects the unpublished `get-hired-win32-x64` binary, so npm can finish the installation while the command fails to start on Windows. Version 0.1.2 selects the published scoped binaries. If the new command still fails and npm was configured to omit optional dependencies, install again with `npm install -g --include=optional get-hired@0.1.2`.
+
+If Windows cannot find the command, use `npm prefix -g` to find the directory containing the npm shim and add that directory to your user PATH. If PowerShell blocks `get-hired.ps1` under your execution policy, run `get-hired.cmd`.
+
+The npm entry package installs the matching prebuilt executable. Release builds also produce native archives and Python wheels.
 
 ## Build the distributions
 
@@ -84,21 +82,21 @@ get-hired --version
 
 Windows uses `get_hired_cli-0.1.2-py3-none-win_amd64.whl`. Run `get-hired` in a terminal to open first-run setup.
 
-PDF imports use the system's Poppler tools and DOCX imports use Python 3. Browser-based application preparation also needs Node.js 20 or newer and Playwright Chromium. The prebuilt packages carry the sidecar's source and lockfile, so you can copy its `sidecar/playwright` directory to a user-controlled location, run `npm ci` and `npx playwright install chromium` there, and set `apply.sidecar_script` to the absolute path of `index.mjs`. Run `get-hired settings set apply.enabled false` if you plan to use the app without browser support. The source launchers still offer dependency setup and service management for their respective platforms.
+## Optional dependencies
 
-## Install the published npm build
+PDF imports use the system's Poppler tools and DOCX imports use Python 3. Browser-based application preparation also needs Node.js 20 or newer and Playwright Chromium. The prebuilt packages carry the sidecar's source and lockfile, so you can copy its `sidecar/playwright` directory to a user-controlled location, run `npm ci` and `npx playwright install chromium` there, and set `apply.sidecar_script` to the absolute path of `index.mjs`. Run `get-hired settings set apply.enabled false` if you plan to use the app without browser support.
 
-Use the same version on Windows and Linux x64.
+## Verify an npm install
+
+The `rust` and `windows` CI jobs test the packages built from the checkout. The smoke test serves them on a loopback registry, installs the unscoped entry package into a fresh global prefix, and checks that npm selected the scoped binary. It runs the generated command and verifies a sample search leaves a draft awaiting approval with zero sends.
+
+To repeat the package check after building both tarballs for your platform:
 
 ```sh
-npm install -g get-hired@0.1.2
-get-hired --version
-get-hired
+npm exec --yes --package=npm@12 -- python3 scripts/smoke_npm.py --dist dist --target x86_64-unknown-linux-gnu
 ```
 
-The `latest` tag currently resolves to 0.1.1. That wrapper expects the unpublished `get-hired-win32-x64` binary, so npm can finish the installation while the command fails to start on Windows. Version 0.1.2 selects the published scoped binaries. If the new command still fails and npm was configured to omit optional dependencies, install again with `npm install -g --include=optional get-hired@0.1.2`.
-
-If Windows cannot find the command, use `npm prefix -g` to find the directory containing the npm shim and add that directory to your user PATH. If PowerShell blocks `get-hired.ps1` under your execution policy, run `get-hired.cmd`.
+On Windows, use `python` and the `x86_64-pc-windows-msvc` target. Run **Verify published npm package** separately to exercise the public registry and its dist-tags.
 
 ## Publish when ready
 

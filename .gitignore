@@ -33,8 +33,6 @@ token*.json
 /.agents/
 /.aws/
 /docs/landing-page-redesign.md
-/Get-Hired-Linux.run
-/Get-Hired-Windows.cmd
 
 # Browser automation / screenshots / sidecar deps
 screenshots/

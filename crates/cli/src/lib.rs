@@ -94,7 +94,7 @@ pub enum Commands {
         /// Directory to initialize in (default: current directory / XDG defaults)
         #[arg(default_value = ".")]
         path: String,
-        /// Omit next-step instructions for the bundled launcher.
+        /// Omit next-step instructions.
         #[arg(long)]
         quiet: bool,
     },

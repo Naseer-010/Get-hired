@@ -79,6 +79,10 @@ class PackageTests(unittest.TestCase):
                         self.assertEqual(manifest["publishConfig"], {"access": "public"})
                         self.assertEqual(manifest["os"], [platform.npm_os])
                         self.assertEqual(manifest["cpu"], ["x64"])
+                        if platform.npm_os == "linux":
+                            self.assertEqual(manifest["libc"], ["glibc"])
+                        else:
+                            self.assertNotIn("libc", manifest)
                         self.assertEqual(manifest["bin"]["get-hired"], "cli.cjs")
                         self.assert_npm_notices(archive, manifest)
                         self.assertTrue(archive.getmember(f"package/native/{binary.name}").mode & 0o100)
@@ -114,13 +118,15 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not an x64 executable for win32"):
                 package(output, VERSION, WINDOWS, binary)
 
-    def test_cross_platform_npm_package_installs_matching_optional_binary(self):
+    def test_npm_entry_pins_both_supported_platform_packages(self):
         with tempfile.TemporaryDirectory() as directory:
             path = npm_package(Path(directory), VERSION)
             self.assertEqual(path.name, f"get-hired-{VERSION}.tgz")
             with tarfile.open(path) as archive:
                 manifest = json.load(archive.extractfile("package/package.json"))
                 self.assertEqual(manifest["name"], NAME)
+                self.assertEqual(manifest["bin"], {"get-hired": "cli.cjs"})
+                self.assertFalse(any(name.startswith("package/native/") for name in archive.getnames()))
                 self.assert_npm_notices(archive, manifest)
                 self.assertEqual(manifest["optionalDependencies"], {
                     "@nonseer010/get-hired-linux-x64": VERSION,

@@ -1,5 +1,7 @@
 name: Verify
 on: [push, pull_request]
+permissions:
+  contents: read
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -17,18 +19,15 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --locked --bin get-hired
       - run: python3 scripts/smoke.py
-      - run: python3 scripts/test_linux_launcher.py
-  launchers:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 scripts/package_linux_launcher.py
-      - run: python3 scripts/package_linux_launcher.py --check
-      - run: python3 scripts/test_windows_bundle.py
-      - run: python3 scripts/test_native_packages.py
-      - run: python3 scripts/test_linux_launcher.py
-      - run: bash -n deploy/linux/launcher.sh
-      - run: bash dist/Get-Hired-Linux.run verify-bundle
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "26"
+      - name: Verify the Linux npm install
+        run: |
+          python3 scripts/test_native_packages.py
+          python3 scripts/package_native.py --target x86_64-unknown-linux-gnu --binary target/debug/get-hired
+          python3 scripts/package_native.py --npm-meta
+          npm exec --yes --package=npm@12 -- python3 scripts/smoke_npm.py --dist dist --target x86_64-unknown-linux-gnu
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -55,22 +54,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: "26"
           cache: npm
           cache-dependency-path: sidecar/playwright/package-lock.json
-      - run: python scripts/package_windows_launcher.py
-      - run: python scripts/package_windows_launcher.py --check
-      - run: python scripts/test_windows_bundle.py
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - run: cargo build --locked --bin get-hired
       - run: cargo test -p get-hired-cli --test interactive_settings --locked
-      - name: Check Windows PowerShell 5.1 launcher
-        shell: powershell
-        run: .\scripts\test_windows_launcher.ps1 -AgentBinary "$PWD\target\debug\get-hired.exe"
-      - name: Check the real batch wrapper
-        shell: cmd
-        run: dist\Get-Hired-Windows.cmd verify-bundle
+      - name: Verify the Windows npm install
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/package_native.py --target x86_64-pc-windows-msvc --binary target/debug/get-hired.exe
+          python scripts/package_native.py --npm-meta
+          npm.cmd exec --yes --package=npm@12 -- python scripts/smoke_npm.py --dist dist --target x86_64-pc-windows-msvc
       - run: npm ci
         working-directory: sidecar/playwright
       - run: npx playwright install chromium

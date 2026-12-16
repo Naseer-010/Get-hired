@@ -2,7 +2,7 @@
 
 `get-hired` provides its own terminal interface. The Rust harness manages your profile, discovery, approvals, browser sessions and delivery state; it calls the model provider you select directly. You can use local Ollama models or a hosted model API.
 
-For installation and platform launchers, start with the [README](../README.md). For service operation, see [operations](operations.md) and the platform instructions linked there.
+For npm installation, start with the [README](../README.md#install). For service operation, see [operations](operations.md) and the platform instructions linked there.
 
 ## First startup
 
@@ -21,13 +21,6 @@ Ask “Search for jobs that fit my profile” or run `/search`. Chat runs discov
 `/profile` shows the stored résumé sections and their bullets. Use `/remember <career note>` to save preferences under the current profile across restarts. `/memory` shows them and `/memory clear` clears those notes. The agent reads your structured profile from SQLite.
 
 Give chat a directory with `/files allow <directory>`, then ask it to find a filename or read a text file. The grant lasts for the chat session. Hidden paths and symbolic links are excluded. Before reading up to 8 KiB of UTF-8 text, chat asks whether to share that exact file with the configured model. Use `/files revoke` to remove the grant.
-
-If you downloaded the Linux launcher, run these commands from the directory containing the file. The launcher uses the executable in its private install directory.
-
-```sh
-./Get-Hired-Linux.run setup profile
-./Get-Hired-Linux.run
-```
 
 Use `setup profile` or `/resume` to re-import with your current model. Résumé import keeps role and project details with their sections and stores awards, credentials, leadership, education dates, and grades separately. With Poppler's link extractor available, PDF imports include their embedded repository and credential links.
 
@@ -57,7 +50,7 @@ API keys and bot tokens use hidden terminal entry. Enter retains a saved key whe
 
 The default local choices are `qwen2.5:14b-instruct` for drafting/scoring, `qwen3-embedding:0.6b` for embeddings, and a 16,384-token chat context. You can enter different installed or downloadable model tags during setup.
 
-Setup checks Ollama's model list, starts an installed local Ollama server if necessary, and streams download progress for missing models. If Ollama is not installed, follow the displayed installation guidance or use the platform launcher, then rerun:
+Setup checks Ollama's model list, starts an installed local Ollama server if necessary, and streams download progress for missing models. If Ollama is not installed, follow the displayed installation guidance, then rerun:
 
 ```sh
 get-hired setup models
@@ -75,7 +68,7 @@ Scoring and drafting can share a provider/model or use separate configurations. 
 
 ### Profiles and resume updates
 
-Guided setup stores the profile and evidence together in SQLite and exports a canonical `profile.json` in the configured data directory. Its absolute path is saved in `profile_path`. This gives launchers a stable profile destination while preserving the database as the current working state.
+Guided setup stores the profile and evidence together in SQLite and exports a canonical `profile.json` in the configured data directory. Its absolute path is saved in `profile_path`. Use this path for exports and backups. The database keeps the current working state.
 
 Resume import accepts JSON, TOML, Markdown, text, PDF and DOCX. PDF requires `pdftotext` from Poppler; DOCX requires Python 3. Scanned PDFs need text extraction/OCR before import. JSON/TOML parse locally; unstructured text uses the drafting model.
 
@@ -163,7 +156,7 @@ In chat, open `/connect` and choose **Telegram**. You can also go straight to pa
 
 Paste the BotFather token into the hidden prompt. Open the one-time private-chat link displayed by the agent and press **Start**. The confirmation must match that link and arrive within the pairing window. Successful confirmation saves the authorized chat and enables Telegram.
 
-Use `/remote` to keep the worker and Telegram updates active after closing chat. True keeps it running on the computer that started it. False stops its scheduler after the last console closes. The computer must stay awake and connected. Use the platform launcher's supervised service if you need startup at sign-in.
+Use `/remote` to keep the worker and Telegram updates active after closing chat. True keeps it running on the computer that started it. False stops its scheduler after the last console closes. The computer must stay awake and connected. See the [Linux](linux.md#continuous-operation) and [Windows](windows.md#continuous-operation) guides to configure automatic startup.
 
 To configure tool connections, open `/mcp` and choose **Add a stdio server**. Enter the server's name, executable, and arguments. You can list configurations, test a connection, or remove a server from the same picker.
 
