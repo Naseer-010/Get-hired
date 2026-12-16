@@ -13,12 +13,13 @@ import tempfile
 import unittest
 import zipfile
 
-from package_native import NAME, PLATFORMS, npm_package, package
+from package_native import NAME, PLATFORMS, ROOT, npm_package, package
 
 
 LINUX = "x86_64-unknown-linux-gnu"
 WINDOWS = "x86_64-pc-windows-msvc"
 VERSION = "1.2.3"
+NOTICE_FILES = ("LICENSE", "NOTICE", "LICENSE-MIT")
 
 
 def linux_stub():
@@ -53,14 +54,24 @@ class PackageTests(unittest.TestCase):
                     standalone, native, npm, wheel = package(output, VERSION, target, binary, [notice])
                     self.assertEqual(standalone.read_bytes(), contents)
                     self.assertEqual(npm.name, f"nonseer010-get-hired-{platform.npm_os}-x64-{VERSION}.tgz")
-                    native_name = f"get-hired-{VERSION}-{target}/{binary.name}"
+                    native_dir = f"get-hired-{VERSION}-{target}"
+                    native_name = f"{native_dir}/{binary.name}"
+                    for name in NOTICE_FILES:
+                        self.assertEqual((output / name).read_bytes(), (ROOT / name).read_bytes())
                     if native.suffix == ".zip":
                         with zipfile.ZipFile(native) as archive:
                             self.assertEqual(archive.read(native_name), contents)
+                            for name in NOTICE_FILES:
+                                self.assertEqual(archive.read(f"{native_dir}/{name}"), (ROOT / name).read_bytes())
                     else:
                         with tarfile.open(native) as archive:
                             self.assertEqual(archive.extractfile(native_name).read(), contents)
                             self.assertEqual(archive.getmember(native_name).mode, 0o755)
+                            for name in NOTICE_FILES:
+                                self.assertEqual(
+                                    archive.extractfile(f"{native_dir}/{name}").read(),
+                                    (ROOT / name).read_bytes(),
+                                )
                     with tarfile.open(npm) as archive:
                         manifest = json.load(archive.extractfile("package/package.json"))
                         self.assertEqual(manifest["name"], f"@nonseer010/get-hired-{platform.npm_os}-x64")
@@ -69,15 +80,22 @@ class PackageTests(unittest.TestCase):
                         self.assertEqual(manifest["os"], [platform.npm_os])
                         self.assertEqual(manifest["cpu"], ["x64"])
                         self.assertEqual(manifest["bin"]["get-hired"], "cli.cjs")
+                        self.assert_npm_notices(archive, manifest)
                         self.assertTrue(archive.getmember(f"package/native/{binary.name}").mode & 0o100)
                     with zipfile.ZipFile(wheel) as archive:
                         self.assertIn("get_hired_cli/native/sidecar/playwright/index.mjs", archive.namelist())
+                        dist_info = f"get_hired_cli-{VERSION}.dist-info"
+                        self.assertIn(b"\nLicense: Apache License 2.0\n", archive.read(f"{dist_info}/METADATA"))
+                        for name in NOTICE_FILES:
+                            self.assertEqual(archive.read(f"{dist_info}/{name}"), (ROOT / name).read_bytes())
                         self.assertEqual(
                             archive.read(f"get_hired_cli-{VERSION}.dist-info/licenses/{notice.name}"),
                             b"license test",
                         )
-                        record = f"get_hired_cli-{VERSION}.dist-info/RECORD"
-                        for name, digest, size in csv.reader(io.StringIO(archive.read(record).decode())):
+                        record = f"{dist_info}/RECORD"
+                        entries = list(csv.reader(io.StringIO(archive.read(record).decode())))
+                        self.assertCountEqual([entry[0] for entry in entries], archive.namelist())
+                        for name, digest, size in entries:
                             if name == record:
                                 self.assertEqual((digest, size), ("", ""))
                                 continue
@@ -103,11 +121,17 @@ class PackageTests(unittest.TestCase):
             with tarfile.open(path) as archive:
                 manifest = json.load(archive.extractfile("package/package.json"))
                 self.assertEqual(manifest["name"], NAME)
+                self.assert_npm_notices(archive, manifest)
                 self.assertEqual(manifest["optionalDependencies"], {
                     "@nonseer010/get-hired-linux-x64": VERSION,
                     "@nonseer010/get-hired-win32-x64": VERSION,
                 })
                 self.assertTrue(archive.getmember("package/cli.cjs").mode & 0o100)
+
+    def assert_npm_notices(self, archive, manifest):
+        self.assertEqual(manifest["license"], "Apache-2.0")
+        for name in NOTICE_FILES:
+            self.assertEqual(archive.extractfile(f"package/{name}").read(), (ROOT / name).read_bytes())
 
 
 if __name__ == "__main__":

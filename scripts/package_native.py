@@ -23,7 +23,10 @@ NPM_PLATFORM_PREFIX = f"@nonseer010/{NAME}-"
 PYTHON_DIST = "get-hired-cli"
 PYTHON_NAME = "get_hired_cli"
 SUMMARY = "A terminal career agent for job discovery, ranking and review."
-LICENSE = (ROOT / "LICENSE").read_bytes()
+PROJECT_NOTICES = tuple(
+    (name, (ROOT / name).read_bytes(), 0o644)
+    for name in ("LICENSE", "NOTICE", "LICENSE-MIT")
+)
 SIDECAR = Path("sidecar/playwright")
 
 
@@ -109,6 +112,7 @@ of its `index.mjs` in your Get Hired config. For installations without browser
 support, run `get-hired settings set apply.enabled false`.
 
 See https://github.com/Naseer-010/Get-hired for setup and usage.
+See LICENSE and NOTICE for licensing and attribution.
 """
 
 
@@ -160,7 +164,7 @@ def npm_package(output, version, platform=None, payload=()):
         "name": platform.npm_name if platform else NAME,
         "version": version,
         "description": SUMMARY,
-        "license": "MIT",
+        "license": "Apache-2.0",
         "engines": {"node": ">=20"},
         "bin": {"get-hired": "cli.cjs"},
     }
@@ -175,7 +179,7 @@ def npm_package(output, version, platform=None, payload=()):
         ("package/package.json", json.dumps(manifest, indent=2).encode() + b"\n", 0o644),
         ("package/cli.cjs", NPM_ENTRY, 0o755),
         ("package/README.md", PACKAGE_README, 0o644),
-        ("package/LICENSE", LICENSE, 0o644),
+        *((f"package/{name}", data, mode) for name, data, mode in PROJECT_NOTICES),
         *((f"package/native/{name}", data, mode) for name, data, mode in payload),
     ]
     tarball_name = manifest["name"].removeprefix("@").replace("/", "-")
@@ -189,7 +193,7 @@ def python_wheel(output, version, platform, payload, notices=()):
     dist_info = f"{PYTHON_NAME}-{version}.dist-info"
     metadata = (
         f"Metadata-Version: 2.1\nName: {PYTHON_DIST}\nVersion: {version}\n"
-        f"Summary: {SUMMARY}\nLicense: MIT\nRequires-Python: >=3.10\n\n"
+        f"Summary: {SUMMARY}\nLicense: Apache License 2.0\nRequires-Python: >=3.10\n\n"
     )
     wheel = (
         f"Wheel-Version: 1.0\nGenerator: get-hired package_native.py\n"
@@ -202,7 +206,7 @@ def python_wheel(output, version, platform, payload, notices=()):
         (f"{dist_info}/METADATA", metadata.encode(), 0o644),
         (f"{dist_info}/WHEEL", wheel.encode(), 0o644),
         (f"{dist_info}/entry_points.txt", b"[console_scripts]\nget-hired = get_hired_cli:main\n", 0o644),
-        (f"{dist_info}/LICENSE", LICENSE, 0o644),
+        *((f"{dist_info}/{name}", data, mode) for name, data, mode in PROJECT_NOTICES),
         *((f"{dist_info}/licenses/{file.name}", file.read_bytes(), 0o644) for file in notices),
     ]
     record = f"{dist_info}/RECORD"
@@ -225,6 +229,9 @@ def package(output, version, target, binary, notices=()):
     if standalone.resolve() != binary.resolve():
         standalone.write_bytes(executable)
         standalone.chmod(0o755)
+    # The release also ships a bare executable, with notices beside it.
+    for name, data, _ in PROJECT_NOTICES:
+        (output / name).write_bytes(data)
     payload = [(platform.executable, executable, 0o755)]
     for name in ("index.mjs", "package.json", "package-lock.json"):
         source = SIDECAR / name
@@ -235,7 +242,7 @@ def package(output, version, target, binary, notices=()):
     path = output / f"{native}.{extension}"
     files = [
         *payload,
-        ("LICENSE", LICENSE, 0o644),
+        *PROJECT_NOTICES,
         ("README.md", PACKAGE_README, 0o644),
     ]
     writer = write_zip if extension == "zip" else write_tar

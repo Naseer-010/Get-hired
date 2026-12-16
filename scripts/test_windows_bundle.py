@@ -24,6 +24,8 @@ class BundleTests(unittest.TestCase):
             names = archive.namelist()
             self.assertIn('crates/cli/src/main.rs', names)
             self.assertIn('sidecar/playwright/package-lock.json', names)
+            for name in ('LICENSE', 'NOTICE', 'LICENSE-MIT'):
+                self.assertIn(name, names)
             for name in names:
                 self.assertFalse(name.startswith('/') or '..' in Path(name).parts)
                 self.assertNotIn('node_modules', name)

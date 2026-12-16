@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def source_files(root: Path):
-    names = ['Cargo.toml', 'Cargo.lock', 'config.example.toml', 'LICENSE']
+    names = ['Cargo.toml', 'Cargo.lock', 'config.example.toml', 'LICENSE', 'NOTICE', 'LICENSE-MIT']
     for name in names:
         yield root / name
     for path in sorted((root / 'crates').rglob('*')):
