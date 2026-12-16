@@ -7,7 +7,7 @@
   "description": "Single-instance headless Chromium Playwright sidecar driven over stdio JSON-lines by get-hired-apply",
   "main": "index.mjs",
   "dependencies": {
-    "playwright": "^1.49.0"
+    "playwright": "^1.66.0"
   },
   "scripts": {
     "test": "node --test session.test.mjs",
