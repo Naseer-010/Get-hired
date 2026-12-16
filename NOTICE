@@ -1,0 +1,12 @@
+Get Hired
+Copyright (c) 2026 get-hired contributors
+
+Get Hired source is distributed under the Apache License, Version 2.0.
+Earlier releases distributed under the MIT License retain those terms.
+LICENSE-MIT preserves the copyright and permission notice for previously
+MIT-licensed material carried forward into this project.
+
+Third-party components are covered by their own licenses and notices.
+The landing page includes DM Sans (landing_page/OFL.txt) and Lucide icons
+(landing_page/LUCIDE-LICENSE.txt). The manylinux wheel carries the
+notices for bundled OpenSSL libraries in its distribution metadata.

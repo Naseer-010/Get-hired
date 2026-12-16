@@ -1,0 +1,67 @@
+name: Verify published npm package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact published version to verify, or latest to test the default install
+        required: true
+        default: "0.1.2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "26"
+          check-latest: true
+      - name: Install from npm and run the sample pipeline
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:PACKAGE_VERSION -cnotmatch '^(latest|[0-9]+\.[0-9]+\.[0-9]+)$') {
+            throw 'Enter an exact release version or latest.'
+          }
+          $package = if ($env:PACKAGE_VERSION -ceq 'latest') { 'get-hired' } else { "get-hired@$env:PACKAGE_VERSION" }
+          $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
+          $prefix = Join-Path $env:RUNNER_TEMP 'get-hired-npm'
+          $workspace = Join-Path $env:RUNNER_TEMP 'get-hired-workspace'
+          $config = Join-Path $workspace 'config.toml'
+
+          node --version
+          & $npm exec --yes --package=npm@12 -- npm --version
+          & $npm exec --yes --package=npm@12 -- npm install --global --prefix $prefix --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund $package
+
+          $agent = if ($IsWindows) { Join-Path $prefix 'get-hired.cmd' } else { Join-Path $prefix 'bin/get-hired' }
+          $version = (& $agent --version).Trim()
+          Write-Host $version
+          if ($version -notmatch '^get-hired [0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Unexpected CLI version: $version"
+          }
+          if ($env:PACKAGE_VERSION -cne 'latest' -and $version -cne "get-hired $env:PACKAGE_VERSION") {
+            throw "The command did not launch $package"
+          }
+
+          $env:GET_HIRED__SCORING_LLM__PROVIDER = 'faux'
+          $env:GET_HIRED__DRAFTING_LLM__PROVIDER = 'faux'
+          & $agent --config $config init $workspace --quiet
+          & $agent --config $config profile ingest (Join-Path $workspace 'data/profile.json') --faux --no-embed
+          & $agent --config $config --dry-run run --faux
+          $drafts = & $agent --config $config drafts list
+          $drafts | Write-Host
+          if (($drafts -join "`n") -notmatch '\[pending_approval\]') {
+            throw 'The sample pipeline did not produce an outreach draft for review.'
+          }
