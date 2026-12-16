@@ -190,4 +190,4 @@ The smoke test exercises the offline workflow and dry-run approval. Browser test
 
 ## License
 
-Get Hired source is licensed under [Apache License 2.0](LICENSE). Earlier distributions, including the `0.1.2` npm release, retain their [MIT terms](LICENSE-MIT). See [NOTICE](NOTICE) for attribution and third-party terms.
+Get Hired source is licensed under [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and third-party terms.

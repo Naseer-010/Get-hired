@@ -25,7 +25,7 @@ PYTHON_NAME = "get_hired_cli"
 SUMMARY = "A terminal career agent for job discovery, ranking and review."
 PROJECT_NOTICES = tuple(
     (name, (ROOT / name).read_bytes(), 0o644)
-    for name in ("LICENSE", "NOTICE", "LICENSE-MIT")
+    for name in ("LICENSE", "NOTICE")
 )
 SIDECAR = Path("sidecar/playwright")
 

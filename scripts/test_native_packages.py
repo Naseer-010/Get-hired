@@ -19,7 +19,7 @@ from package_native import NAME, PLATFORMS, ROOT, npm_package, package
 LINUX = "x86_64-unknown-linux-gnu"
 WINDOWS = "x86_64-pc-windows-msvc"
 VERSION = "1.2.3"
-NOTICE_FILES = ("LICENSE", "NOTICE", "LICENSE-MIT")
+NOTICE_FILES = ("LICENSE", "NOTICE")
 
 
 def linux_stub():

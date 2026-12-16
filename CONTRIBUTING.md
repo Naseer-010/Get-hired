@@ -99,4 +99,4 @@ Explain the concrete trigger, before/after behavior, and validation. Include new
 Contributions submitted for inclusion are covered by the
 [Apache License, Version 2.0](LICENSE), subject to its contribution terms.
 Keep copyright and license notices for any third-party material you include.
-See [NOTICE](NOTICE) for project attribution and prior MIT-licensed material.
+See [NOTICE](NOTICE) for project attribution and third-party notices.

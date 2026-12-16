@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 poppler-utils tini && rm -rf /var/lib/apt/lists/*
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 WORKDIR /app
-COPY LICENSE NOTICE LICENSE-MIT ./
+COPY LICENSE NOTICE ./
 COPY sidecar/playwright/package*.json ./sidecar/playwright/
 RUN cd sidecar/playwright && npm ci && npx playwright install --with-deps chromium
 COPY sidecar/playwright/index.mjs ./sidecar/playwright/index.mjs
