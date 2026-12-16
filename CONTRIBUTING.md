@@ -94,4 +94,9 @@ Implement the `Channel` trait, register it in runtime construction, and route in
 
 Explain the concrete trigger, before/after behavior, and validation. Include new configuration or migration instructions when relevant. Disclose any external behavior that was exercised only with mocks. Never include API keys, OAuth tokens, real candidate profiles, contact lists, screenshots, or browser sessions in a patch.
 
-The project is distributed under MIT terms as stated in the repository README.
+## Contribution license
+
+Contributions submitted for inclusion are covered by the
+[Apache License, Version 2.0](LICENSE), subject to its contribution terms.
+Keep copyright and license notices for any third-party material you include.
+See [NOTICE](NOTICE) for project attribution and prior MIT-licensed material.
