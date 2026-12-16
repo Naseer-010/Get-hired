@@ -6,3 +6,9 @@ agent-config
 *.db*
 data
 screenshots
+dist
+.local
+.superdesign
+.codex
+.agents
+.aws

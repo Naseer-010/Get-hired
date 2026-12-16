@@ -20,7 +20,7 @@ def build(root: Path = ROOT) -> bytes:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / 'Get-Hired-Linux.run')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist' / 'Get-Hired-Linux.run')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     result = build()
@@ -29,6 +29,7 @@ def main():
             raise SystemExit('Linux launcher is stale; run python3 scripts/package_linux_launcher.py')
         print('PASS deterministic Linux launcher bundle')
     else:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(result)
         args.output.chmod(0o755)
         print(f'Created {args.output} ({len(result):,} bytes)')

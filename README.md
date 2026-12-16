@@ -1,5 +1,10 @@
 # Get Hired
 
+[![npm](https://img.shields.io/npm/v/get-hired)](https://www.npmjs.com/package/get-hired)
+[![Verify](https://github.com/Naseer-010/Get-hired/actions/workflows/ci.yml/badge.svg)](https://github.com/Naseer-010/Get-hired/actions/workflows/ci.yml)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[GitHub Releases](https://github.com/Naseer-010/Get-hired/releases)
+
 Get Hired is a self-hosted job search agent. It checks your sources on a schedule, ranks openings against your experience and prepares outreach or supported applications for review. You approve each email and application before the agent delivers it.
 
 The Rust application keeps your profile, evidence, drafts and delivery history in a local SQLite workspace. Run it in your terminal or as a supervised service. Choose Ollama or a hosted model API, and connect Telegram if you want to review work from your phone.
@@ -158,6 +163,8 @@ Run `get-hired COMMAND --help` for the exact options. In chat, type `/` to open 
 | Inspect extension manifests | `get-hired plugins` |
 | Export local data | `get-hired export all --format json` |
 
+See the [documentation index](docs/README.md) for platform guides and the release checklist. Report vulnerabilities through the [security policy](SECURITY.md).
+
 ## Contributing
 
 Fork the project to add a job source, read-only research tool, hook or review channel. Implement the relevant Rust trait, register it in the runtime and rebuild. The RSS adapter is a starting point for sources. Use saved listings to test normalization and deduplication. `get-hired plugins` lists registered sources, hooks and tools.
@@ -186,7 +193,7 @@ npx playwright install chromium
 npm test
 ```
 
-The smoke test exercises the offline workflow and dry-run approval. Browser tests use local fixtures. Live integrations need your own credentials and deployment checks. See the [verification matrix](docs/verification.md), [packaging guide](docs/distribution.md) and [landing-page developer guide](landing_page/README.md).
+The smoke test exercises the offline workflow and dry-run approval. Browser tests use local fixtures. Live integrations need your own credentials and deployment checks. See the [verification matrix](docs/verification.md), [packaging guide](docs/distribution.md).
 
 ## License
 

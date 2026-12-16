@@ -1,6 +1,16 @@
 name: Build release packages
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Create a draft GitHub Release for the selected version tag
+        type: boolean
+        default: false
+      publish_npm:
+        description: Publish the three packages to npm under the beta tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,8 +87,77 @@ jobs:
           fi
           "$bin/python" -m pip install --no-index --no-deps "${wheel[0]}"
           "$bin/get-hired" --version
+      - name: Package Linux source launcher
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python scripts/package_linux_launcher.py
+          bash dist/Get-Hired-Linux.run verify-bundle
+          cd dist
+          sha256sum Get-Hired-Linux.run > Get-Hired-Linux.run.sha256
+      - name: Package Windows source launcher
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          python scripts/package_windows_launcher.py || exit /b 1
+          call dist\Get-Hired-Windows.cmd verify-bundle || exit /b 1
+          cd dist
+          python -c "from pathlib import Path; import hashlib; p = Path('Get-Hired-Windows.cmd'); p.with_suffix('.cmd.sha256').write_text(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + chr(10), encoding='ascii')"
       - uses: actions/upload-artifact@v6
         with:
           name: get-hired-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+
+  draft-release:
+    if: inputs.draft_release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: get-hired-*
+          path: release-builds
+      - name: Draft a release from the tested assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          linux=release-builds/get-hired-x86_64-unknown-linux-gnu
+          windows=release-builds/get-hired-x86_64-pc-windows-msvc
+          gh release create "v$version" --verify-tag --draft --generate-notes \
+            "$linux"/Get-Hired-Linux.run{,.sha256} "$windows"/Get-Hired-Windows.cmd{,.sha256} \
+            "$linux"/get-hired-"$version"-x86_64-unknown-linux-gnu.tar.gz{,.sha256} \
+            "$windows"/get-hired-"$version"-x86_64-pc-windows-msvc.zip{,.sha256}
+
+  publish-npm:
+    if: inputs.publish_npm
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "26"
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: get-hired-*
+          path: release-builds
+      - name: Publish scoped binaries and entry package to beta
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          linux=release-builds/get-hired-x86_64-unknown-linux-gnu
+          windows=release-builds/get-hired-x86_64-pc-windows-msvc
+          npm exec --yes --package=npm@12 -- npm publish "$linux/nonseer010-get-hired-linux-x64-$version.tgz" --access public --tag beta
+          npm exec --yes --package=npm@12 -- npm publish "$windows/nonseer010-get-hired-win32-x64-$version.tgz" --access public --tag beta
+          npm exec --yes --package=npm@12 -- npm publish "$linux/get-hired-$version.tgz" --access public --tag beta

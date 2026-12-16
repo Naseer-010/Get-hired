@@ -1,0 +1,33 @@
+name: Publish container
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and verify the versioned image
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build -t "$image:v$version" .
+          python3 scripts/container_smoke.py --image "$image:v$version"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Push to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:v$VERSION"
+          docker tag "$IMAGE:v$VERSION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

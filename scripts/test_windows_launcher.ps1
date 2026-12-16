@@ -1,4 +1,4 @@
-param([string]$Launcher = (Join-Path $PSScriptRoot '..\Get-Hired-Windows.cmd'), [string]$AgentBinary = '')
+param([string]$Launcher = (Join-Path $PSScriptRoot '..\dist\Get-Hired-Windows.cmd'), [string]$AgentBinary = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $script:Assertions = 0

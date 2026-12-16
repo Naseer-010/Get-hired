@@ -22,13 +22,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/package_windows_launcher.py --check
+      - run: python3 scripts/package_linux_launcher.py
       - run: python3 scripts/package_linux_launcher.py --check
       - run: python3 scripts/test_windows_bundle.py
       - run: python3 scripts/test_native_packages.py
       - run: python3 scripts/test_linux_launcher.py
       - run: bash -n deploy/linux/launcher.sh
-      - run: bash Get-Hired-Linux.run verify-bundle
+      - run: bash dist/Get-Hired-Linux.run verify-bundle
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -60,6 +60,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: sidecar/playwright/package-lock.json
+      - run: python scripts/package_windows_launcher.py
       - run: python scripts/package_windows_launcher.py --check
       - run: python scripts/test_windows_bundle.py
       - run: cargo build --locked --bin get-hired
@@ -69,7 +70,7 @@ jobs:
         run: .\scripts\test_windows_launcher.ps1 -AgentBinary "$PWD\target\debug\get-hired.exe"
       - name: Check the real batch wrapper
         shell: cmd
-        run: Get-Hired-Windows.cmd verify-bundle
+        run: dist\Get-Hired-Windows.cmd verify-bundle
       - run: npm ci
         working-directory: sidecar/playwright
       - run: npx playwright install chromium

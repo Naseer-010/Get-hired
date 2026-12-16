@@ -51,7 +51,7 @@ def build(root: Path = ROOT) -> bytes:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / 'Get-Hired-Windows.cmd')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist' / 'Get-Hired-Windows.cmd')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     result = build()
@@ -60,6 +60,7 @@ def main():
             raise SystemExit('Windows launcher is stale; run python3 scripts/package_windows_launcher.py')
         print('PASS deterministic Windows launcher bundle')
     else:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(result)
         print(f'Created {args.output} ({len(result):,} bytes)')
 

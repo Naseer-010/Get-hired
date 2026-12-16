@@ -1,6 +1,6 @@
 # Run get-hired on Linux
 
-Download [Get-Hired-Linux.run](../Get-Hired-Linux.run). This single file supports Debian/Ubuntu and Arch families, including distributions identified through `ID_LIKE`. Save the raw file, then run:
+Download `Get-Hired-Linux.run` from the [release assets](https://github.com/Naseer-010/Get-hired/releases). This launcher supports Debian/Ubuntu and Arch families, including distributions identified through `ID_LIKE`. Run it from the download directory.
 
 ```bash
 chmod +x Get-Hired-Linux.run
@@ -10,6 +10,8 @@ chmod +x Get-Hired-Linux.run
 You can also use `bash Get-Hired-Linux.run` without changing its executable permission. Run it as your normal user. The installer asks before using administrator privileges for system packages.
 
 The file embeds checksummed application source. Internet access is needed for dependencies, the first Rust build, browser downloads and selected Ollama models. Git and Docker are optional. Allow roughly 40 GB of free space for a local-model installation and build cache; actual use depends on your models. Keep your GPU driver installed and current.
+
+If a release has no launcher assets yet, [build the launcher from source](distribution.md#build-source-launchers).
 
 ## First startup
 

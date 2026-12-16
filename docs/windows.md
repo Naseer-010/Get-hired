@@ -1,8 +1,10 @@
 # Run get-hired on Windows
 
-Download [Get-Hired-Windows.cmd](../Get-Hired-Windows.cmd) using GitHub's **Raw / Download** control, keep the `.cmd` extension, and double-click it. This is the single file you need to copy to a 64-bit Windows 10/11 x64 PC. No Git, Docker or WSL is required.
+Download [Get-Hired-Windows.cmd](https://github.com/Naseer-010/Get-hired/releases) from the release assets, keep the `.cmd` extension, and double-click it. This is the single file you need to copy to a 64-bit Windows 10/11 x64 PC. No Git, Docker or WSL is required.
 
 The file embeds application source and its setup bootstrap. It downloads dependencies and builds the application on your PC. First setup needs internet access, may request installation permission, and can take several minutes. Allow roughly 40 GB of free space for tools, build cache, browser and local models. Keep your NVIDIA driver current.
+
+If a release has no launcher assets yet, [build the launcher from source](distribution.md#build-source-launchers).
 
 ## First startup
 

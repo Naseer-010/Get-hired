@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem with Get Hired
+labels: []
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Get Hired version and installation method
+      placeholder: 0.1.2 via npm
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, architecture and relevant tooling versions
+      placeholder: Windows x64, Node 26, npm 12
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Steps to reproduce and expected behavior
+      description: Describe what happened and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics
+      description: If available, include relevant output from get-hired doctor. Remove secrets and personal data. Report security issues privately per SECURITY.md.
+      render: text

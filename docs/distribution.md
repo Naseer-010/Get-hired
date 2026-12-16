@@ -4,6 +4,20 @@
 
 Prebuilt distributions launch directly. Linux uses an x64 ELF executable named `get-hired`. Windows uses an x64 console executable named `get-hired.exe`. The npm and pip packages install that same executable behind a `get-hired` command. End users installing a prebuilt package do not need Rust.
 
+## Build source launchers
+
+Build the single-file installers from a source checkout with Python 3. Both
+files go into the ignored `dist/` directory. GitHub release builds attach
+the generated files and SHA-256 checksums to a draft release.
+
+```sh
+python3 scripts/package_linux_launcher.py
+python3 scripts/package_windows_launcher.py
+bash dist/Get-Hired-Linux.run verify-bundle
+```
+
+On Windows run `dist\Get-Hired-Windows.cmd verify-bundle` from Command Prompt.
+
 ## Build the distributions
 
 Use the [Build release packages workflow](../.github/workflows/native-packages.yml) to build both operating systems on native runners. Download the output artifacts from the completed run. To build locally, run the commands on the relevant target system.
@@ -110,3 +124,27 @@ auditwheel repair --plat manylinux_2_34_x86_64 --only-plat -w dist dist/*-linux_
 ```
 
 Once the wheels are published, `pip install get-hired-cli` installs the matching build.
+
+
+## GitHub release checklist
+
+1. Bump the workspace to a new unpublished version, commit it and push the matching
+   `vX.Y.Z` tag. The workflows compare that tag with the workspace version.
+2. Configure the trusted publisher for `get-hired`,
+   `@nonseer010/get-hired-linux-x64` and `@nonseer010/get-hired-win32-x64`.
+   Set owner **Naseer-010**, repository **Get-hired** and workflow filename
+   **native-packages.yml** in each package’s settings.
+3. Dispatch **Build release packages** on the tag. Enable **draft_release**
+   for GitHub release assets and **publish_npm** for the npm beta. Both steps
+   wait for the Linux and Windows artifact builds and smoke tests. Use the
+   resulting draft to review notes and assets before publishing it. If an npm
+   publish fails partway, inspect which versions reached the registry before
+   retrying and publish only the missing tested packages.
+4. Run **Verify published npm package** with the exact version. Promote the
+   wrapper only after both jobs pass and verify `latest` again.
+5. To publish a container, dispatch **Publish container** on the same tag.
+   The workflow tests the image before pushing the version tag and `latest`
+   to `ghcr.io/naseer-010/get-hired`. After the first push, review the
+   package’s visibility and make it public for anonymous pulls.
+
+[GitHub Container registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) · [npm trusted publishing guide](https://docs.npmjs.com/trusted-publishers/)

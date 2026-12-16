@@ -5,7 +5,8 @@ COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/build/target cargo build --locked --release --bin get-hired && cp target/release/get-hired /build/get-hired
 
 FROM node:22-bookworm-slim
-LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="https://github.com/Naseer-010/Get-hired"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 poppler-utils tini && rm -rf /var/lib/apt/lists/*
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 WORKDIR /app

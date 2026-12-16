@@ -25,6 +25,8 @@ class LinuxLauncherTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='get hired linux λ ')
         self.root = Path(self.temp.name)
+        self.launcher = self.root / 'Get-Hired-Linux.run'
+        self.launcher.write_bytes(build())
         self.env = {**os.environ, 'GET_HIRED_LAUNCHER_LIBRARY_ONLY': '1',
                     'GH_TEST_TEMPLATE': str(TEMPLATE), 'HOME': str(self.root),
                     'XDG_DATA_HOME': str(self.root / 'data'),
@@ -46,7 +48,6 @@ class LinuxLauncherTests(unittest.TestCase):
     def test_generated_bundle_is_current_shared_source_and_deterministic(self):
         data = build()
         self.assertEqual(data, build())
-        self.assertEqual((ROOT / 'Get-Hired-Linux.run').read_bytes(), data)
         script = data.decode()
         payload = base64.b64decode(script.split('\n#==GET_HIRED_SOURCE_ZIP==\n')[1])
         digest = re.search(r"GH_BUNDLE_SHA256='([a-f0-9]{64})'", script).group(1)
@@ -60,7 +61,7 @@ class LinuxLauncherTests(unittest.TestCase):
                 self.assertEqual(archive.read(name), (ROOT / name).read_bytes())
 
     def test_help_verify_and_extraction_require_no_installation(self):
-        launcher = ROOT / 'Get-Hired-Linux.run'
+        launcher = self.launcher
         env = {**self.env, 'GET_HIRED_LAUNCHER_LIBRARY_ONLY': '0'}
         for mode in ('help', 'verify-bundle'):
             result = subprocess.run(['bash', str(launcher), mode], env=env, capture_output=True, timeout=10)
@@ -243,7 +244,7 @@ native() { printf '%s\n' "$*"; }
                        env=env, capture_output=True, check=True, timeout=15)
         checkpoint = hashlib.sha256(str(config).encode()).hexdigest()[:16]
         (install / ('configured-' + checkpoint)).write_text('configured')
-        launcher = ['bash', str(ROOT / 'Get-Hired-Linux.run')]
+        launcher = ['bash', str(self.launcher)]
         console = subprocess.run(launcher + ['console', '--faux'], env=env, text=True,
                                  input='/settings set safety.daily_email_cap 4\n/model drafting launcher-faux-model\n/links\n/quit\n',
                                  capture_output=True, timeout=15)

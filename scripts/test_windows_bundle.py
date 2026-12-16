@@ -12,7 +12,6 @@ from package_windows_launcher import ROOT, build
 class BundleTests(unittest.TestCase):
     def test_bundle_is_current_and_deterministic(self):
         self.assertEqual(build(), build())
-        self.assertEqual((ROOT / 'Get-Hired-Windows.cmd').read_bytes(), build())
 
     def test_only_application_source_is_embedded_and_matches_checkout(self):
         text = build().decode('ascii')
