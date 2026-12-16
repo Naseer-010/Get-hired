@@ -72,15 +72,35 @@ Windows uses `get_hired_cli-0.1.2-py3-none-win_amd64.whl`. Run `get-hired` in a 
 
 PDF imports use the system's Poppler tools and DOCX imports use Python 3. Browser-based application preparation also needs Node.js 20 or newer and Playwright Chromium. The prebuilt packages carry the sidecar's source and lockfile, so you can copy its `sidecar/playwright` directory to a user-controlled location, run `npm ci` and `npx playwright install chromium` there, and set `apply.sidecar_script` to the absolute path of `index.mjs`. Run `get-hired settings set apply.enabled false` if you plan to use the app without browser support. The source launchers still offer dependency setup and service management for their respective platforms.
 
-## Publish when ready
+## Install the published npm build
 
-The workflow builds downloadable artifacts. To release to npm, place both platform tarballs and one copy of the unscoped entry tarball in `dist/`. Publish `@nonseer010/get-hired-linux-x64` and `@nonseer010/get-hired-win32-x64` publicly before publishing `get-hired`. npm uses the entry package's optional dependencies to install the matching platform package.
+Use the same version on Windows and Linux x64.
 
 ```sh
-npm publish ./dist/nonseer010-get-hired-linux-x64-0.1.2.tgz --access public
-npm publish ./dist/nonseer010-get-hired-win32-x64-0.1.2.tgz --access public
-npm publish ./dist/get-hired-0.1.2.tgz
+npm install -g get-hired@0.1.2
+get-hired --version
+get-hired
 ```
+
+The `latest` tag currently resolves to 0.1.1. That wrapper expects the unpublished `get-hired-win32-x64` binary, so npm can finish the installation while the command fails to start on Windows. Version 0.1.2 selects the published scoped binaries. If the new command still fails and npm was configured to omit optional dependencies, install again with `npm install -g --include=optional get-hired@0.1.2`.
+
+If Windows cannot find the command, use `npm prefix -g` to find the directory containing the npm shim and add that directory to your user PATH. If PowerShell blocks `get-hired.ps1` under your execution policy, run `get-hired.cmd`.
+
+## Publish when ready
+
+The workflow builds downloadable artifacts. Start with a new unpublished workspace version for changed artifacts. Collect both platform tarballs and one copy of the unscoped entry tarball for that same version in `dist/`. npm uses the entry package's optional dependencies to install the matching platform package.
+
+```sh
+# Use the unpublished version used to build these artifacts.
+release=0.1.3
+npm publish "./dist/nonseer010-get-hired-linux-x64-${release}.tgz" --access public --tag beta
+npm publish "./dist/nonseer010-get-hired-win32-x64-${release}.tgz" --access public --tag beta
+npm publish "./dist/get-hired-${release}.tgz" --tag beta
+```
+
+Run [Verify published npm package](../.github/workflows/npm-registry-smoke.yml) with the exact candidate version. It checks the public global install on Windows and Linux, launches the generated shim, reports the CLI version and runs a dry-run pipeline with sample data. For the already published 0.1.2 candidate, start at this verification step.
+
+After both jobs pass, a maintainer can promote the verified entry package with `npm dist-tag add "get-hired@${release}" latest`. The entry package pins each binary by version, so the platform tags do not determine which binary it installs. Rerun the workflow with `latest` to check the default install and update the install instructions to `npm install -g get-hired`.
 
 For PyPI, use the Windows wheel and the workflow's repaired manylinux wheel. The raw `linux_x86_64` wheel is for direct local installation. If building for PyPI locally, create the manylinux wheel with the same command as CI:
 
@@ -89,4 +109,4 @@ python3 -m pip install auditwheel patchelf
 auditwheel repair --plat manylinux_2_34_x86_64 --only-plat -w dist dist/*-linux_x86_64.whl
 ```
 
-Check registry name availability and test the installation from a separate environment before publishing. Once published, `npm install -g get-hired` or `pip install get-hired-cli` installs the matching build.
+Once the wheels are published, `pip install get-hired-cli` installs the matching build.
