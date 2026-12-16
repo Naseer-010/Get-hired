@@ -117,7 +117,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: get-hired-*
           path: release-builds
@@ -147,7 +147,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "26"
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: get-hired-*
           path: release-builds
