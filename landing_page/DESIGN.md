@@ -1,15 +1,18 @@
-# Get Hired visual direction
+# Get Hired visual system
 
-The site opens like a product film. A pale architectural landscape holds a single emerald beacon. Ivory, graphite and mint carry through the site and terminal. Large, compact headlines give way to precise technical labels. The interface uses Lucide icons and the same restrained palette as the product. Real terminal footage provides the proof.
+The landing page puts one example next to the npm command. PulseStream’s sample match leads to a résumé excerpt and then to an example email waiting for review. The terminal recording below shows how the actual CLI presents its queue, drafts and profile.
 
-| Moment | Composition | Motion |
-| --- | --- | --- |
-| Opening | Full viewport, quiet sky, central headline and download controls, landscape beneath | Camera advances as the visitor scrolls. The copy retreats before the transition starts. |
-| Transition | A graphite signal grows from the beacon and takes over the viewport | The scroll position controls the wipe in both directions. The terminal emerges from the same point once the viewport is covered. |
-| Product | Dark canvas, keyboard-first workspace, crisp terminal frame | The terminal settles into position. Playback starts when requested. |
-| Capabilities | Light editorial chapter with grouped explanations and interactive examples | The selected workflow stage changes the example. A static layout remains available with reduced motion. |
-| Download | Dark green, high contrast, two platform choices and installation instructions | Short, clear button feedback. |
+| Surface | Layout and interaction |
+| --- | --- |
+| Header | Sticky mark and section navigation with a sliding underline. The mobile menu and the motion preference stay within reach. |
+| Hero | Warm paper, dark text and a green halftone field around the sample. A CSS glow drifts on desktop and follows a fine pointer. Scroll moves the glow within the hero. |
+| Sample | A keyboard-operable tab list keeps all three views within a stable sheet. A green rule connects the claim to its résumé excerpt. |
+| Terminal demo | Muted inline MP4, native playback and captions, chapter buttons and a readable transcript. Visibility controls looping, and a manual pause persists through scroll. |
+| Setup | Copy buttons use the full displayed npm command. The lower prompt types and deletes a decorative copy while keeping the underlying command selectable. |
+| Community | Real Rust extension files, a contributor guide, independent FAQ disclosures and a footer that uses the original mark. |
 
-The terminal home has an original block-letter Get Hired wordmark, a few high-frequency slash commands, a visible input area and a separate command palette. Review screens use lightly shaded surfaces, compact navigation and a contextual footer. Existing review actions stay behind the same approval checks.
+The page uses local DM Sans, native controls and progressive enhancement. JavaScript is optional for reading the sample, selecting the commands, playing the recording and opening disclosures. Reduced motion disables decorative effects and autoplay. The motion control also pauses the video. Save-Data or an autoplay block leaves playback to the visitor.
 
-Hero artwork prompt for built-in ImageGen: Wide cinematic architectural photograph of a sculptural emerald signal beacon on a stepped stone plaza, surrounded by pale limestone buildings at the edge of misty water. Clean pale sky for headline placement, graphite details and soft mint reflections, no text.
+## Before publishing
+
+Check 320–1920px widths, keyboard navigation, touch targets, zoom, deep links and clipboard refusal. Confirm the install pin against the [published-package workflow](../.github/workflows/npm-registry-smoke.yml) and check that the package and repository license labels match. The project requirements and acceptance targets are in the [redesign brief](../docs/landing-page-redesign.md).

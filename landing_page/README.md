@@ -1,17 +1,15 @@
 # Get Hired landing page
 
-Serve this directory as a static site. For a local preview run
-`python3 -m http.server 4173 --bind 127.0.0.1` here and open http://localhost:4173/.
-No package installation or build is required.
-
-After rebuilding either launcher, run these commands from this directory before publishing.
+Serve this directory directly. The site uses native HTML, CSS and JavaScript, with no build step or runtime dependencies.
 
 ```sh
-cp ../Get-Hired-Windows.cmd ../Get-Hired-Linux.run .
-cmp ../Get-Hired-Windows.cmd Get-Hired-Windows.cmd
-cmp ../Get-Hired-Linux.run Get-Hired-Linux.run
+python3 -m http.server 4173 --bind 127.0.0.1 --directory landing_page
 ```
 
-Keep both files on the same origin as the HTML and serve them as downloads.
-The video captures the chat console and terminal workspace in the offline demo. The browser loads the video when playback starts. The hero uses separate desktop and mobile WebP crops and skips the scroll transition when reduced motion is enabled. See [the visual direction](DESIGN.md).
-DM Sans and Lucide are bundled with their respective licenses in OFL.txt and LUCIDE-LICENSE.txt.
+Open [the local preview](http://127.0.0.1:4173/). See [the design notes](DESIGN.md) for behavior and verification.
+
+The page currently recommends `npm install -g get-hired@0.1.2`. Before updating the command in the hero and installation section, [verify the public package on Windows and Linux](../docs/distribution.md#publish-when-ready). Update the release and license labels together. Both platforms can use the same command.
+
+The terminal recording is an offline session from Get Hired 0.1.2. It uses simulated job data and a sample profile. If you update the recording, update the poster, captions, chapter times and transcript together.
+
+At deployment, point `og:image` and `twitter:image` to the absolute URL of `social-preview.png` on the production origin. Set `twitter:card` to `summary_large_image` and add the canonical URL for that origin. DM Sans and the included Lucide icons have separate [font](OFL.txt) and [icon](LUCIDE-LICENSE.txt) notices.

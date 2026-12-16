@@ -1,473 +1,314 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#efedeb" />
-    <meta
-      name="description"
-      content="Run a self-hosted career agent that finds relevant jobs, drafts outreach and prepares applications for your approval. Free for Windows and Linux."
-    />
-    <title>Get Hired — Your always-on career agent</title>
-    <link rel="icon" href="mark.svg" />
-    <link rel="stylesheet" href="style.css" />
-    <script defer src="app.js"></script>
-  </head>
-  <body>
-    <a class="skip" href="#main">Skip to content</a>
-    <header class="topbar">
-      <div class="shell nav">
-        <a class="brand" href="#home"><img src="mark.svg" alt="" width="33" height="33" />Get Hired</a>
-        <nav aria-label="Main navigation">
-          <a href="#workflow">How it works</a>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get Hired | Open-source job search agent</title>
+  <meta name="description" content="Run scheduled job searches on your machine. See why roles match your résumé, review drafted emails and approve applications from the terminal or Telegram.">
+  <meta name="theme-color" content="#f7f8f3">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Get Hired | Open-source job search agent">
+  <meta property="og:description" content="Run scheduled job searches on your machine. See why roles match your résumé, review drafted emails and approve applications from the terminal or Telegram.">
+  <link rel="icon" type="image/svg+xml" href="mark.svg">
+  <link rel="preload" as="font" href="sans.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <noscript><style>#demo-player { display: none; }</style></noscript>
+  <script src="app.js" defer></script>
+</head>
+<body id="home">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="shell bar">
+      <a class="brand" href="#home" aria-label="Get Hired home"><img src="mark.svg" alt="" width="42" height="42"></a>
+      <nav class="navigation" id="navigation" aria-label="Main navigation">
+        <a href="#demo">Demo</a>
+        <a href="#workflow">How it works</a>
+        <a href="#plugins">Plugins</a>
+        <a href="#faq">FAQ</a>
+        <a class="mobile-source" href="https://github.com/Naseer-010/Get-hired">GitHub</a>
+        <span class="nav-line" aria-hidden="true"></span>
+      </nav>
+      <div class="bar-actions">
+        <button class="motion" type="button" hidden aria-label="Pause motion" title="Pause motion">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="pause-icon" d="M9 5v14M15 5v14"></path>
+            <path class="play-icon" d="m9 5 11 7-11 7Z"></path>
+          </svg>
+        </button>
+        <a class="source-link" href="https://github.com/Naseer-010/Get-hired">GitHub <span aria-hidden="true">↗</span></a>
+        <a class="install-link" href="#install">Install <span aria-hidden="true">↓</span></a>
+        <button class="menu" type="button" aria-controls="navigation" aria-expanded="false" hidden>Menu</button>
+      </div>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="shell hero" aria-labelledby="site-title">
+      <div class="hero-copy">
+        <p class="eyebrow">Open-source job search agent</p>
+        <h1 id="site-title">Your job search runs <span>in the background.</span></h1>
+        <p class="intro">Get Hired runs on your machine. It checks job boards on a schedule, ranks roles against your résumé and drafts outreach. You approve each email or application before it goes out.</p>
+        <div class="command">
+          <div class="command-row">
+            <code data-install-command>npm install -g get-hired@0.1.2</code>
+            <button type="button" class="copy" hidden>Copy</button>
+          </div>
+          <p class="copy-result" role="status"></p>
+        </div>
+        <p class="platforms">Windows x64 <span aria-hidden="true">·</span> Linux x64 <span aria-hidden="true">·</span> 0.1.2 beta</p>
+        <div class="hero-links">
+          <a href="#install">Requirements</a>
+          <a class="watch-link" href="#demo"><span aria-hidden="true">▷</span> <span class="watch-label">Watch the 24s demo</span></a>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-scroll" aria-hidden="true"><div class="field-pointer"><div class="field-light"></div></div></div>
+        <div class="field-dots" aria-hidden="true"></div>
+        <article class="sample" aria-labelledby="sample-title">
+          <header class="sample-header">
+            <p class="sample-meta"><span>Sample job</span> <span>PulseStream</span> <span>Remote</span></p>
+            <h2 id="sample-title">Senior Backend Engineer</h2>
+            <p class="muted">Rust / Distributed Cache</p>
+          </header>
+          <div class="sample-tabs" hidden>
+            <button id="match-tab" type="button" data-view="match">Match</button>
+            <button id="evidence-tab" type="button" data-view="evidence">Evidence</button>
+            <button id="draft-tab" type="button" data-view="draft">Draft</button>
+          </div>
+          <div class="sample-panels">
+            <section id="match" class="sample-panel" data-panel>
+              <h3 class="fallback-title">Match</h3>
+              <p class="sample-state"><strong>85% profile match</strong><span>Hacker News</span></p>
+              <p>PulseStream runs a real-time pipeline in Rust and PostgreSQL. Your profile lists both, plus experience leading a pipeline that processed 10 million events a day.</p>
+              <p class="fit-note">The score measures fit with your profile. It can’t predict an interview.</p>
+              <a class="panel-link" href="#evidence" data-show="evidence">View evidence <span aria-hidden="true">→</span></a>
+            </section>
+            <section id="evidence" class="sample-panel" data-panel>
+              <h3 class="fallback-title">Evidence</h3>
+              <div class="evidence-trail">
+                <div>
+                  <p class="evidence-label">From the draft</p>
+                  <p><mark>“cut p99 latency by 60%”</mark></p>
+                </div>
+                <div>
+                  <p class="evidence-label">Résumé · TechCorp · Senior Software Engineer</p>
+                  <blockquote>“Reduced p99 latency by 60% through architectural redesign”</blockquote>
+                </div>
+              </div>
+              <a class="panel-link" href="#draft" data-show="draft">Read draft <span aria-hidden="true">→</span></a>
+            </section>
+            <section id="draft" class="sample-panel" data-panel>
+              <h3 class="sample-state"><strong>Example draft</strong><span>Awaiting approval</span></h3>
+              <p class="evidence-label">To Elena Vance, CTO</p>
+              <p class="subject">Rust pipeline scale at PulseStream</p>
+              <p>Hi Elena, I saw that PulseStream processes 10M+ events a day. At TechCorp, I led a real-time pipeline and cut p99 latency by 60%. What’s the biggest latency challenge your team is working on now?</p>
+              <div class="draft-links">
+                <a class="panel-link" href="#evidence" data-show="evidence">Check the 60% claim <span aria-hidden="true">→</span></a>
+                <a class="panel-link" href="#match" data-show="match">Back to match</a>
+              </div>
+            </section>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="demo-band" id="demo" aria-labelledby="demo-title">
+      <div class="shell section">
+        <div class="section-intro">
+          <h2 id="demo-title">Inside the terminal</h2>
+          <p>Follow a search from the shortlist to an email waiting for review. This 24-second session uses a sample profile and simulated jobs in Get Hired 0.1.2.</p>
+        </div>
+        <div class="demo-grid">
+          <figure class="recording">
+            <video id="demo-player" aria-label="Get Hired terminal demo" width="1200" height="656" controls muted playsinline preload="none" poster="demo-poster.webp" data-src="demo.mp4">
+              <track kind="captions" srclang="en" label="English" src="demo.vtt">
+            </video>
+            <button type="button" class="video-start" hidden>Play demo</button>
+            <noscript>
+              <video aria-label="Get Hired terminal demo" src="demo.mp4" width="1200" height="656" controls muted playsinline preload="none" poster="demo-poster.webp">
+                <track kind="captions" srclang="en" label="English" src="demo.vtt">
+                <a href="#transcript">Read the walkthrough</a>
+              </video>
+            </noscript>
+            <figcaption id="video-status" role="status" hidden>Video unavailable. <a href="#transcript">Read the walkthrough below.</a></figcaption>
+          </figure>
+          <div class="demo-chapters" hidden>
+            <p class="current-chapter"></p>
+            <p class="chapters-title">Chapters</p>
+            <div class="chapter-list" role="group" aria-label="Demo chapters">
+              <button type="button" data-chapter="0"><time datetime="PT0S">0:00</time> Console</button>
+              <button type="button" data-chapter="6"><time datetime="PT6S">0:06</time> Queue</button>
+              <button type="button" data-chapter="8.5"><time datetime="PT8.5S">0:08.5</time> Matches</button>
+              <button type="button" data-chapter="13"><time datetime="PT13S">0:13</time> Draft</button>
+              <button type="button" data-chapter="18.5"><time datetime="PT18.5S">0:18.5</time> Profile</button>
+              <button type="button" data-chapter="23"><time datetime="PT23S">0:23</time> Console return</button>
+            </div>
+            <button type="button" class="restart">Restart <span aria-hidden="true">↺</span></button>
+          </div>
+        </div>
+        <details id="transcript" class="transcript">
+          <summary>Read transcript</summary>
+          <ol>
+            <li><time datetime="PT0S">00:00</time><span>The offline console opens. The user types <code>/dashboard</code> to inspect the workspace.</span></li>
+            <li><time datetime="PT6S">00:06</time><span>The dashboard summarizes the sample search and pending work.</span></li>
+            <li><time datetime="PT8.5S">00:08.5</time><span>The shortlist shows RetailCorp at 22%, PulseStream at 85% and HyperionDB at 93%. The selection moves from RetailCorp to HyperionDB to show its fit notes.</span></li>
+            <li><time datetime="PT13S">00:13</time><span>An email to Elena at PulseStream awaits review. The draft cites a 60% reduction in p99 latency.</span></li>
+            <li><time datetime="PT18.5S">00:18.5</time><span>The candidate’s profile opens. Around 00:20.25 the view moves to supporting evidence.</span></li>
+            <li><time datetime="PT23S">00:23</time><span>The recording returns to chat and loops.</span></li>
+          </ol>
+        </details>
+      </div>
+    </section>
+
+    <section id="workflow" class="shell section" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">What happens between searches?</h2>
+      <dl class="workflow-list">
+        <div>
+          <dt>On your schedule</dt>
+          <dd>Pick sources such as Hacker News, Y Combinator, company job boards or RSS feeds. The worker checks for openings, compares them with your profile and records why each role made the shortlist.</dd>
+        </div>
+        <div class="review-step">
+          <dt>Before you send anything</dt>
+          <dd>Get Hired researches the company and drafts an email using your experience. Check the recipient, the wording and the evidence. Edit the draft and the new version needs your approval again.</dd>
+        </div>
+        <div class="review-step">
+          <dt>For an application</dt>
+          <dd>With the browser tools configured, the agent can fill supported Greenhouse, Lever and Ashby forms. Missing required answers stop the process. Review the filled form and screenshot before you approve submission.</dd>
+        </div>
+        <div>
+          <dt>After an email</dt>
+          <dd>Connect Gmail to send approved messages and check replies. A reply cancels the planned follow-up. Each follow-up draft needs its own review. You send social messages yourself.</dd>
+        </div>
+      </dl>
+      <div id="details" class="columns data">
+        <h3>Where does my information go?</h3>
+        <div>
+          <p>Your profile, evidence, decisions and delivery history live in a local workspace. Choose Ollama for local inference or connect a hosted model. Hosted providers receive the inputs needed for their tasks, which can include résumé text and project details.</p>
+          <p>Checking live listings contacts job sites. Preparing a form can upload your résumé before you approve submission. If you connect Telegram, review cards and screenshots can reach that chat. Private GitHub monitoring is opt-in.</p>
+          <div class="links">
+            <a href="https://github.com/Naseer-010/Get-hired/blob/master/docs/interactive-cli.md">Read the setup guide</a>
+            <a href="https://github.com/Naseer-010/Get-hired/blob/master/CONTRIBUTING.md#approval-and-recovery-invariants">See how approvals work</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="install-band" aria-labelledby="install-title">
+      <div class="shell section">
+        <div class="section-intro">
+          <h2 id="install-title">Run your first search</h2>
+          <p>You’ll need Node.js 20 or newer with npm on Windows x64 or Linux x64. Linux also needs glibc and OpenSSL 3. The npm package installs the native program, so you can skip installing Rust.</p>
+        </div>
+        <div class="install-content">
+          <div class="terminal">
+            <div class="terminal-heading"><span>Terminal</span><span>0.1.2 beta</span></div>
+            <div class="command">
+              <div class="command-row">
+                <code data-install-command data-type>npm install -g get-hired@0.1.2</code>
+                <button type="button" class="copy" hidden>Copy</button>
+              </div>
+              <p class="copy-result" role="status"></p>
+            </div>
+          </div>
+          <p class="release-note">This beta includes the Windows installation fix.</p>
+          <ol class="setup">
+            <li><strong>Open the console.</strong> Run <code>get-hired</code> in your terminal. Use the arrow keys and Enter to choose the offline demo, a local Ollama model or a hosted provider.</li>
+            <li><strong>Check your matches.</strong> For a live search, add your profile and pick your sources. <span class="context">Inside Get Hired</span> Run <code>/search</code> and then <code>/dashboard</code>. Press Esc to return to chat.</li>
+            <li><strong>Keep it running.</strong> Set a schedule and choose True in <code>/remote</code> to keep the worker active when you close chat. Keep that computer awake and online. Use <code>/pause</code> and <code>/continue</code> in chat to pause and resume background work.</li>
+          </ol>
+          <div class="links">
+            <a href="https://www.npmjs.com/package/get-hired">View package on npm <span aria-hidden="true">↗</span></a>
+            <a href="https://github.com/Naseer-010/Get-hired/blob/master/docs/interactive-cli.md">Full setup guide <span aria-hidden="true">↗</span></a>
+          </div>
+          <details class="install-details">
+            <summary>When do I need extra software?</summary>
+            <p>For PDF résumés, install Poppler. DOCX import uses Python 3. For browser applications, set up the Playwright bridge and Chromium separately. You can start with search and email drafts while you leave browser support off.</p>
+            <p><a href="https://github.com/Naseer-010/Get-hired/blob/master/docs/distribution.md">Browser setup instructions <span aria-hidden="true">↗</span></a></p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="plugins" class="shell section" aria-labelledby="plugins-title">
+      <div class="columns plugins">
+        <div>
+          <h2 id="plugins-title">Add a job board you care about</h2>
+          <p>Does your local tech community publish an RSS or Atom feed? Add it as a source in setup. If the board needs a custom integration, fork Get Hired and build a source in Rust.</p>
+          <h3>How a plugin fits in</h3>
+          <p>The Rust harness keeps the agent running, saves progress and checks approvals. A <code>Source</code> returns job listings. A read-only <code>Tool</code> adds research. A <code>Hook</code> can flag or block work. A <code>Channel</code> brings review requests to another interface.</p>
+          <p>Register your extension in the code and rebuild your fork. Run <code>get-hired plugins</code> to inspect registered sources, tools and hooks.</p>
+          <a class="text-link" href="https://github.com/Naseer-010/Get-hired/blob/master/CONTRIBUTING.md#sources">Read the contributor guide <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="source-index">
+          <h3>Start with a source</h3>
+          <p>Use the RSS adapter as an example. Give each job a stable ID and a link back to its publisher. Test with a saved listing, then fetch it twice to check that it appears only once. Share your changes in a pull request.</p>
+          <ul>
+            <li><a href="https://github.com/Naseer-010/Get-hired/blob/master/crates/plugin-api/src/lib.rs">Browse the plugin API <span aria-hidden="true">↗</span></a><code>crates/plugin-api/src/lib.rs</code><span>See what the harness expects.</span></li>
+            <li><a href="https://github.com/Naseer-010/Get-hired/blob/master/crates/sources/src/rss.rs">Open the RSS example <span aria-hidden="true">↗</span></a><code>crates/sources/src/rss.rs</code><span>Follow a listing from feed to job record.</span></li>
+            <li><a href="https://github.com/Naseer-010/Get-hired/blob/master/crates/cli/src/runtime.rs">Open the runtime <span aria-hidden="true">↗</span></a><code>crates/cli/src/runtime.rs</code><span>See where a new source is registered.</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="shell section faq" aria-labelledby="faq-title">
+      <div class="columns">
+        <h2 id="faq-title">Before you run it</h2>
+        <div class="questions">
+          <details id="try">
+            <summary>Can I try it without adding a real résumé?</summary>
+            <p>Choose the offline demo for simulated jobs and a sample profile. A dry run with live providers can still visit sites, call a model and fill forms. It blocks email delivery and submission.</p>
+          </details>
+          <details id="uptime">
+            <summary>Does it run when I close my laptop?</summary>
+            <p>The worker needs a computer that’s awake and online. It can keep going after you close chat. If your laptop sleeps, use an always-on host for scheduled searches.</p>
+          </details>
+          <details id="cost">
+            <summary>What does it cost?</summary>
+            <p>You can run the open-source software yourself. Hosted model providers may charge for usage. Running a model locally uses your own hardware.</p>
+          </details>
+          <details id="accounts">
+            <summary>Do I need Gmail or Telegram?</summary>
+            <p>You can review matches and drafts in the terminal. Connect Gmail for email delivery and reply tracking. Add Telegram if you want digests and approvals on your phone.</p>
+          </details>
+          <details id="forms">
+            <summary>What if an employer asks something the agent can’t answer?</summary>
+            <p>Supply the missing answer or finish the form yourself. Some sites require a manual step such as a CAPTCHA.</p>
+          </details>
+          <details id="fork">
+            <summary>Can I change the agent?</summary>
+            <p>Yes. Fork the repository, change the Rust code and build your own version. The contributor guide covers sources, models, hooks and review channels.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="shell">
+      <div class="footer-body">
+        <div>
+          <p class="footer-name">Get Hired</p>
+          <p>An open-source job search agent you run yourself.</p>
+        </div>
+        <nav aria-label="Product">
+          <p>Product</p>
           <a href="#demo">Demo</a>
+          <a href="#workflow">How it works</a>
+          <a href="#install">Install</a>
           <a href="#faq">FAQ</a>
         </nav>
-        <a class="button nav-download" href="#install"
-          >Get the agent <svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg
-        ></a>
+        <nav aria-label="Developers">
+          <p>Developers</p>
+          <a href="#plugins">Plugins</a>
+          <a href="https://github.com/Naseer-010/Get-hired">GitHub</a>
+          <a href="https://github.com/Naseer-010/Get-hired/blob/master/CONTRIBUTING.md">Contribute</a>
+          <a href="https://github.com/Naseer-010/Get-hired/issues">Report an issue</a>
+        </nav>
       </div>
-    </header>
-
-    <main id="main">
-      <section class="opening" id="home" aria-labelledby="site-title">
-        <div class="hero">
-          <picture class="beacon" aria-hidden="true">
-            <source media="(max-width: 680px)" srcset="beacon-mobile.webp" />
-            <img src="beacon.webp" alt="" width="1774" height="887" fetchpriority="high" />
-          </picture>
-          <div class="hero-copy">
-            <p class="kicker">The self-hosted career agent</p>
-            <h1 id="site-title">Find your <em>next move.</em></h1>
-            <p class="hero-sub">
-              Get Hired finds relevant roles and prepares applications and outreach for your approval.
-            </p>
-            <div class="actions">
-              <div class="split">
-                <a class="button" id="installer" href="#install"
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg
-                  ><span>Download the agent</span></a
-                >
-                <button
-                  id="toggle"
-                  aria-expanded="false"
-                  aria-controls="platforms"
-                  aria-label="Choose operating system"
-                >
-                  <svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"></use></svg>
-                </button>
-                <div id="platforms" hidden>
-                  <a download href="Get-Hired-Windows.cmd">Windows <small>.cmd</small></a>
-                  <a download href="Get-Hired-Linux.run">Linux <small>.run</small></a>
-                </div>
-              </div>
-              <a class="button secondary" href="#demo"
-                ><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> Watch the
-                demo</a
-              >
-            </div>
-            <p class="compat">Windows &amp; Linux <span></span> Free and open source</p>
-          </div>
-          <div class="iris" aria-hidden="true"></div>
-          <div class="iris-copy" aria-hidden="true">
-            <svg class="icon" aria-hidden="true"><use href="icons.svg#terminal"></use></svg>
-            <p>Inside the terminal</p>
-          </div>
-          <a class="scroll-cue" href="#demo"
-            >Explore Get Hired
-            <svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"></use></svg
-          ></a>
-        </div>
-      </section>
-      <section class="demo-section section" id="demo">
-        <div class="shell">
-          <div class="section-heading reveal">
-            <div>
-              <p class="kicker">The terminal workspace</p>
-              <h2>See what the<br />agent sees.</h2>
-            </div>
-            <p>
-              Open the command picker, then see ranked roles, a draft awaiting approval, and the profile
-              behind it. This is a real session running with sample data.
-            </p>
-          </div>
-          <figure class="recording reveal">
-            <div class="window-bar">
-              <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-              <span
-                ><svg class="icon" aria-hidden="true"><use href="icons.svg#terminal"></use></svg> get-hired ·
-                terminal session</span
-              ><span class="window-state">Offline demo</span>
-            </div>
-            <div class="player">
-              <video
-                controls
-                playsinline
-                preload="none"
-                poster="demo-poster.webp"
-                aria-label="Get Hired terminal walkthrough"
-                aria-describedby="transcript"
-              >
-                <source src="demo.mp4" type="video/mp4" />
-                <track kind="captions" src="demo.vtt" srclang="en" label="English" />
-                <a href="demo.mp4">Download the recording</a>
-              </video>
-              <button id="play" hidden type="button" aria-label="Play the terminal walkthrough">
-                <svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg>
-              </button>
-            </div>
-            <div class="chapters" role="group" aria-label="Recording chapters" hidden>
-              <button type="button" data-time="0">Console <small>0:00</small></button>
-              <button type="button" data-time="5">Workspace <small>0:05</small></button>
-              <button type="button" data-time="7">Matches <small>0:07</small></button>
-              <button type="button" data-time="11">Draft review <small>0:11</small></button>
-              <button type="button" data-time="18">Profile <small>0:18</small></button>
-            </div>
-            <figcaption>22 seconds · Silent recording · Sample profile and listings</figcaption>
-          </figure>
-          <details class="transcript" id="transcript">
-            <summary>
-              Recording transcript
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>
-              In the interactive console, Ctrl+P opens a command picker. The terminal workspace shows the
-              number of discovered opportunities and drafts awaiting approval. The Opportunities tab displays
-              scored listings and their fit notes. The Drafts tab shows a pending email for PulseStream,
-              including the subject and body. The Profile tab shows the sample candidate’s skills and
-              evidence. No message is sent.
-            </p>
-          </details>
-        </div>
-      </section>
-
-      <section class="workflow section shell" id="workflow">
-        <div class="section-heading reveal">
-          <div>
-            <p class="kicker">How it works</p>
-            <h2>From finding roles<br />to following up.</h2>
-          </div>
-          <p>
-            Start with your actual experience. Get Hired finds opportunities and prepares the next step, then
-            pauses for your decision.
-          </p>
-        </div>
-        <div class="explorer reveal">
-          <div class="stage-tabs" role="group" aria-label="Explore the workflow" hidden>
-            <button id="tab-discover" type="button" aria-controls="discover" aria-pressed="true">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#radar"></use></svg> Discover
-            </button>
-            <button id="tab-prepare" type="button" aria-controls="prepare" aria-pressed="false">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#file-check-2"></use></svg> Prepare
-            </button>
-            <button id="tab-review" type="button" aria-controls="review" aria-pressed="false">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#shield-check"></use></svg> Review
-            </button>
-            <button id="tab-follow" type="button" aria-controls="follow" aria-pressed="false">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#inbox"></use></svg> Follow up
-            </button>
-          </div>
-          <div class="stage" id="discover" aria-labelledby="tab-discover">
-            <div class="stage-copy">
-              <h3>Find the roles worth your time.</h3>
-              <p>
-                Import a résumé or structured profile and add evidence from GitHub. The agent searches on your
-                schedule, deduplicates listings, and ranks them against your experience and goals. Exclusions
-                stay in force as feedback shapes future results.
-              </p>
-            </div>
-            <div class="stage-visual" aria-hidden="true">
-              <div class="signal">
-                <div class="signal-icon">
-                  <svg class="icon" aria-hidden="true"><use href="icons.svg#radar"></use></svg>
-                </div>
-                <div>
-                  <strong>Founding Rust Systems Engineer</strong
-                  ><small>Remote · Matches Rust and tokio experience</small>
-                </div>
-                <b>93%</b>
-              </div>
-              <div class="signal-tags">
-                <span>YC Directory</span><span>Hacker News</span><span>RSS</span><span>Job boards</span>
-              </div>
-            </div>
-          </div>
-          <div class="stage" id="prepare" aria-labelledby="tab-prepare">
-            <div class="stage-copy">
-              <h3>Give every draft a reason to exist.</h3>
-              <p>
-                Get Hired researches the company, records where it found contact details, and checks outreach
-                claims against your evidence. It can also fill supported Greenhouse, Lever and Ashby forms and
-                save a screenshot for review.
-              </p>
-            </div>
-            <div class="stage-visual" aria-hidden="true">
-              <div class="signal">
-                <div class="signal-icon">
-                  <svg class="icon" aria-hidden="true"><use href="icons.svg#mail"></use></svg>
-                </div>
-                <div><strong>Outreach draft</strong><small>Rust pipeline scale at PulseStream</small></div>
-              </div>
-              <div class="signal-tags">
-                <span
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#circle-check"></use></svg>
-                  Evidence checked</span
-                ><span
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#file-check-2"></use></svg> Source
-                  saved</span
-                >
-              </div>
-            </div>
-          </div>
-          <div class="stage" id="review" aria-labelledby="tab-review">
-            <div class="stage-copy">
-              <h3>The final decision is yours.</h3>
-              <p>
-                Open a draft or form in the CLI, terminal dashboard, or Telegram. Gmail sends and supported
-                browser submissions require approval. Social DMs are handed back to you for manual delivery.
-              </p>
-            </div>
-            <div class="stage-visual" aria-hidden="true">
-              <div class="signal">
-                <div class="signal-icon">
-                  <svg class="icon" aria-hidden="true"><use href="icons.svg#shield-check"></use></svg>
-                </div>
-                <div>
-                  <strong>Approval required</strong
-                  ><small>Review the recipient, message and supporting evidence</small>
-                </div>
-              </div>
-              <div class="signal-tags">
-                <span>CLI</span><span>Terminal dashboard</span><span>Telegram</span>
-              </div>
-            </div>
-          </div>
-          <div class="stage" id="follow" aria-labelledby="tab-follow">
-            <div class="stage-copy">
-              <h3>Pick up where you left off.</h3>
-              <p>
-                With Gmail connected, the agent checks for replies, prepares follow-up drafts, and cancels
-                pending follow-ups when someone responds. Decisions and delivery records are stored locally
-                and survive a restart.
-              </p>
-            </div>
-            <div class="stage-visual" aria-hidden="true">
-              <div class="signal">
-                <div class="signal-icon">
-                  <svg class="icon" aria-hidden="true"><use href="icons.svg#inbox"></use></svg>
-                </div>
-                <div><strong>Reply received</strong><small>Pending follow-up canceled</small></div>
-                <b
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#circle-check"></use></svg
-                ></b>
-              </div>
-              <div class="signal-tags">
-                <span
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#clock"></use></svg> History
-                  saved</span
-                ><span
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#database"></use></svg> Local
-                  storage</span
-                >
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section shell" id="details">
-        <div class="section-heading reveal">
-          <div>
-            <p class="kicker">Self-hosted by design</p>
-            <h2>Your machine.<br />Your settings.</h2>
-          </div>
-          <p>
-            The Rust harness runs where you install it. Choose how it connects to models, what it monitors,
-            and where you review its work.
-          </p>
-        </div>
-        <div class="capabilities">
-          <article class="feature large reveal">
-            <div class="feature-icon">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#brain-circuit"></use></svg>
-            </div>
-            <h3>Choose the model.</h3>
-            <p>
-              Run inference locally with Ollama, connect a hosted API or another machine, or try the offline
-              demo. Set models for tasks like scoring, drafting, and embeddings.
-            </p>
-            <div class="model-flow" aria-hidden="true">
-              <span
-                ><svg class="icon" aria-hidden="true"><use href="icons.svg#cpu"></use></svg> Rust
-                harness</span
-              ><i></i>
-              <div>
-                <span
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#monitor"></use></svg> Local
-                  model</span
-                ><span
-                  ><svg class="icon" aria-hidden="true"><use href="icons.svg#layers"></use></svg> Hosted
-                  provider</span
-                >
-              </div>
-            </div>
-          </article>
-          <article class="feature violet reveal">
-            <div class="feature-icon">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#database"></use></svg>
-            </div>
-            <h3>Keep a record.</h3>
-            <p>
-              SQLite stores profiles, evidence, drafts, decisions, and audit history. Feedback updates
-              inspectable preferences. Hosted models receive the inputs needed for their tasks.
-            </p>
-          </article>
-          <article class="feature mint reveal">
-            <div class="feature-icon">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#clock"></use></svg>
-            </div>
-            <h3>Run on a schedule.</h3>
-            <p>
-              Enable the background service to check job sources, monitor résumé or GitHub changes, and
-              prepare digests. Keep the host awake and connected for continuous operation.
-            </p>
-          </article>
-          <article class="feature large reveal">
-            <div class="feature-icon">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#send"></use></svg>
-            </div>
-            <h3>Review from your phone.</h3>
-            <p>
-              Pair Telegram to get digests, drafts, application screenshots, and approval cards. Use
-              <code>/status</code>, <code>/pause</code>, or <code>/resume</code> when you’re away from your
-              terminal.
-            </p>
-            <div class="notification" aria-hidden="true">
-              <span class="feature-icon"
-                ><svg class="icon" aria-hidden="true"><use href="icons.svg#send"></use></svg
-              ></span>
-              <div><strong>Get Hired</strong><small>Outreach ready for review</small></div>
-              <span>Telegram</span>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <section class="install" id="install">
-        <div class="shell section">
-          <div class="install-copy reveal">
-            <p class="kicker">
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#package"></use></svg> Get the agent
-            </p>
-            <h2>Start your<br />first search.</h2>
-            <p>
-              Download the launcher for your OS. It installs prerequisites, builds Get Hired, and opens guided
-              setup. You can start with the offline demo.
-            </p>
-          </div>
-          <div class="download-grid">
-            <article class="download-card reveal">
-              <div class="feature-icon">
-                <svg class="icon" aria-hidden="true"><use href="icons.svg#monitor"></use></svg>
-              </div>
-              <h3>Windows</h3>
-              <p>Windows 10/11 x64. Double-click the downloaded launcher.</p>
-              <a class="button" download href="Get-Hired-Windows.cmd"
-                ><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Download for
-                Windows</a
-              ><small>Get-Hired-Windows.cmd</small>
-            </article>
-            <article class="download-card reveal">
-              <div class="feature-icon">
-                <svg class="icon" aria-hidden="true"><use href="icons.svg#terminal"></use></svg>
-              </div>
-              <h3>Linux</h3>
-              <p>Debian, Ubuntu, and Arch families.</p>
-              <a class="button" download href="Get-Hired-Linux.run"
-                ><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Download for
-                Linux</a
-              >
-              <pre><code>chmod +x Get-Hired-Linux.run
-./Get-Hired-Linux.run</code></pre>
-              <p>Run these commands in the folder containing the download.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="section shell faq" id="faq">
-        <div>
-          <p class="kicker">FAQ</p>
-          <h2>Before you<br />get started.</h2>
-        </div>
-        <div>
-          <details>
-            <summary>
-              How do I retry a resume import or open the Linux dashboard?
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>From the folder containing the Linux download, run <code>./Get-Hired-Linux.run setup profile</code>
-              to retry with your saved model settings. Run <code>./Get-Hired-Linux.run dashboard</code> to open the dashboard, or use <code>/dashboard</code> in chat.</p>
-          </details>
-          <details>
-            <summary>
-              Which sources does it search?
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>
-              Choose from YC, Hacker News hiring posts, Greenhouse, Lever, Ashby, Workable, RSS or Atom feeds,
-              and optional Remotive listings.
-            </p>
-          </details>
-          <details>
-            <summary>
-              What happens when I close the terminal?
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>
-              The background service keeps running if enabled. Windows uses a sign-in Scheduled Task. Linux
-              uses a systemd user service where available. The host needs to stay awake and connected.
-            </p>
-          </details>
-          <details>
-            <summary>
-              What if a form needs an answer I haven’t provided?
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>
-              Unknown required or sensitive answers block preparation. Some forms and CAPTCHA challenges need
-              to be completed manually.
-            </p>
-          </details>
-          <details>
-            <summary>
-              Can I try it without connecting accounts?
-              <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>
-              Yes. The offline demo uses simulated sources, models, and delivery adapters. Live Gmail and
-              Telegram features need their own connections.
-            </p>
-          </details>
-          <details>
-            <summary>
-              What does it cost? <svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg>
-            </summary>
-            <p>Get Hired is free under the MIT license. Hosted model providers may charge for usage.</p>
-          </details>
-        </div>
-      </section>
-    </main>
-    <footer class="shell footer">
-      <a class="brand" href="#home"><img src="mark.svg" alt="" width="30" height="30" />Get Hired</a>
-      <div>
-        <a href="https://github.com/Naseer-010/Get-hired#readme"
-          >Documentation
-          <svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up-right"></use></svg></a
-        ><a href="https://github.com/Naseer-010/Get-hired"
-          >GitHub <svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up-right"></use></svg
-        ></a>
+      <div class="footer-credits">
+        <p>Get Hired contributors · <a href="https://github.com/Naseer-010/Get-hired/blob/master/LICENSE">Source under Apache License 2.0</a> · <a href="https://github.com/Naseer-010/Get-hired/blob/master/LICENSE-MIT">npm 0.1.2 under MIT</a></p>
+        <a class="back-top" href="#home">Back to top <svg viewBox="0 0 823 567" width="34" height="24" aria-hidden="true" fill="currentColor"><path d="M73 0 356 284 73 567 0 494 211 284 0 73Z"></path><path d="M502 0h321v321H720V177L329 567H184L649 103H502Z"></path></svg></a>
       </div>
-    </footer>
-  </body>
+    </div>
+  </footer>
+</body>
 </html>

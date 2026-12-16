@@ -1,19 +1,31 @@
 WEBVTT
 
-00:00:00.000 --> 00:00:02.500
-The career console opens with a prompt and common commands.
+00:00:00.000 --> 00:00:02.750
+The offline Get Hired console opens.
 
-00:00:02.500 --> 00:00:05.000
-Ctrl+P opens the command picker.
+00:00:02.750 --> 00:00:06.000
+The user types /dashboard.
 
-00:00:05.000 --> 00:00:07.000
-The workspace summarizes an offline run.
+00:00:06.000 --> 00:00:08.500
+The dashboard summarizes the queue.
 
-00:00:07.000 --> 00:00:11.000
-Ranked listings and their fit notes appear in Opportunities.
+00:00:08.500 --> 00:00:10.500
+Opportunities opens on RetailCorp at 22%.
 
-00:00:11.000 --> 00:00:18.000
-A sample email to PulseStream is waiting for approval.
+00:00:10.500 --> 00:00:13.000
+HyperionDB scores 93%. PulseStream scores 85%.
 
-00:00:18.000 --> 00:00:22.000
-The Profile tab shows the sample candidate’s evidence.
+00:00:13.000 --> 00:00:15.800
+An email to Elena at PulseStream awaits review.
+
+00:00:15.800 --> 00:00:18.500
+The draft cites a 60% reduction in p99 latency.
+
+00:00:18.500 --> 00:00:20.250
+The sample candidate’s profile opens.
+
+00:00:20.250 --> 00:00:23.000
+The Evidence view lists supporting sources.
+
+00:00:23.000 --> 00:00:24.000
+The session returns to the console.
