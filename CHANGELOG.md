@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce CLI startup stack use, reserve 8 MiB for the MSVC executable and check startup before Windows integration tests.
+- Document model setup, slash commands and shell workflows, and expand the console command picker.
 - Moved the landing page into its own repository directory.
 - Make npm the primary install path and retire the Linux and Windows source launchers.
 - Verify the npm global install and an offline search on Linux and Windows in CI.

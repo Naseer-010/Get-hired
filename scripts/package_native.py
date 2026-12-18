@@ -19,6 +19,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "get-hired"
+REPOSITORY = "https://github.com/Naseer-010/Get-hired"
 NPM_PLATFORM_PREFIX = f"@nonseer010/{NAME}-"
 PYTHON_DIST = "get-hired-cli"
 PYTHON_NAME = "get_hired_cli"
@@ -159,11 +160,24 @@ def write_zip(path, entries):
             archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
+def npm_readme():
+    """Use the main user guide on npm, where repository-relative links would break."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    return re.sub(
+        r"\]\((?!https?://|#)([^)]+)\)",
+        lambda match: f"]({REPOSITORY}/blob/master/{match[1]})",
+        text,
+    ).encode()
+
+
 def npm_package(output, version, platform=None, payload=()):
     manifest = {
         "name": platform.npm_name if platform else NAME,
         "version": version,
         "description": SUMMARY,
+        "repository": {"type": "git", "url": f"git+{REPOSITORY}.git"},
+        "homepage": f"{REPOSITORY}#readme",
+        "bugs": {"url": f"{REPOSITORY}/issues"},
         "license": "Apache-2.0",
         "engines": {"node": ">=20"},
         "bin": {"get-hired": "cli.cjs"},
@@ -178,7 +192,7 @@ def npm_package(output, version, platform=None, payload=()):
     artifacts = [
         ("package/package.json", json.dumps(manifest, indent=2).encode() + b"\n", 0o644),
         ("package/cli.cjs", NPM_ENTRY, 0o755),
-        ("package/README.md", PACKAGE_README, 0o644),
+        ("package/README.md", PACKAGE_README if platform else npm_readme(), 0o644),
         *((f"package/{name}", data, mode) for name, data, mode in PROJECT_NOTICES),
         *((f"package/native/{name}", data, mode) for name, data, mode in payload),
     ]

@@ -125,6 +125,12 @@ class PackageTests(unittest.TestCase):
             with tarfile.open(path) as archive:
                 manifest = json.load(archive.extractfile("package/package.json"))
                 self.assertEqual(manifest["name"], NAME)
+                readme = archive.extractfile("package/README.md").read().decode()
+                self.assertIn("## Slash commands", readme)
+                self.assertIn("## Connect a model", readme)
+                self.assertIn("https://github.com/Naseer-010/Get-hired/blob/master/docs/windows.md", readme)
+                self.assertNotIn("](docs/", readme)
+                self.assertIn("](#install)", readme)
                 self.assertEqual(manifest["bin"], {"get-hired": "cli.cjs"})
                 self.assertFalse(any(name.startswith("package/native/") for name in archive.getnames()))
                 self.assert_npm_notices(archive, manifest)

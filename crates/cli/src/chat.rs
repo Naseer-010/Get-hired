@@ -78,6 +78,7 @@ Work and human review
 
 Chat
   /llm, /config                        Show model/config summaries
+  /export [what]                      Show shell commands to export data
   /clear                              Clear conversation context
   /help                               Show this reference
   /quit, /exit                         Restore the shell with Ctrl+C or Ctrl+D

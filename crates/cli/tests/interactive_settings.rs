@@ -1,4 +1,4 @@
-//! End-to-end native command tests. Every model/action adapter is faux and all
+//! End-to-end native command tests. Inference and actions use fakes and all
 //! state is scoped to a temporary custom --config path. No provider is contacted.
 use get_hired_cli::config::AppConfig;
 use get_hired_store::{repos::LearningRepo, Database};
@@ -365,4 +365,25 @@ async fn full_first_run_wizard_imports_profile_and_configures_offline_models_wit
         "Test Candidate"
     );
     db.close().await;
+}
+
+#[tokio::test]
+async fn hosted_setup_keeps_embedding_provider_and_redacts_secret_without_network() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        &["setup", "models"],
+        "2\nopenai-compatible\nexample-model\nhttp://127.0.0.1:1/v1\nfixture-key-only\n8192\nyes\n-\n",
+    ).await;
+    let config = fixture.saved();
+    for role in [&config.drafting_llm, &config.scoring_llm] {
+        assert_eq!(role.provider, "openai-compatible");
+        assert_eq!(role.base_url.as_deref(), Some("http://127.0.0.1:1/v1"));
+        assert_eq!(role.model, "example-model");
+        assert_eq!(role.api_key.as_deref(), Some("fixture-key-only"));
+    }
+    assert_eq!(config.embedding_llm.provider, "faux");
+    assert!(!output.contains("fixture-key-only"));
+    let summary = fixture.run(&["llm", "show"], "").await;
+    assert!(summary.contains("example-model"));
+    assert!(!summary.contains("fixture-key-only"));
 }

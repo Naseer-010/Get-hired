@@ -10,7 +10,7 @@ Install stable Rust with `rustfmt` and `clippy`. Browser fixture tests also need
 git clone https://github.com/Naseer-010/Get-hired.git
 cd Get-hired
 cargo build --locked --workspace
-cargo test --workspace
+cargo test --workspace --locked
 
 cd sidecar/playwright
 npm ci
@@ -23,10 +23,21 @@ Create a branch for your change. Keep unrelated formatting and refactoring out o
 
 ## Required checks
 
+Open a pull request against `master`. The checks run with read-only repository access and need no account credentials. CI uses Node.js 26 and npm 12 for the global install tests.
+
+| Check | What it exercises |
+| --- | --- |
+| `rust` | Formatting, Clippy, locked workspace tests, low-stack startup, service shutdown and a Linux npm install |
+| `windows` | Native MSVC startup, interactive setup, configuration reload, Windows npm shim and browser fixtures |
+| `browser` | Linux Chromium fixtures for form preparation, approval and recovery |
+| `container` | Docker image build and isolated container smoke test |
+
+Run the relevant checks locally before opening a PR. To reproduce the Windows console tests on either platform, run `cargo test --locked -p get-hired-cli --test interactive_settings`. The [distribution guide](docs/distribution.md) covers the npm packages.
+
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
 node --check sidecar/playwright/index.mjs
 cd sidecar/playwright && npm test
 ```

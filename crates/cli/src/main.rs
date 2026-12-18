@@ -39,9 +39,13 @@ use get_hired_store::repos::{
 };
 use get_hired_store::Database;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Finish clap's stack-heavy debug parsing before entering the async dispatcher.
     let cli = Cli::parse();
+    tokio::runtime::Runtime::new()?.block_on(Box::pin(dispatch(cli)))
+}
+
+async fn dispatch(cli: Cli) -> Result<()> {
     let command = cli.command.unwrap_or(Commands::Chat { faux: false });
 
     let mut config =
