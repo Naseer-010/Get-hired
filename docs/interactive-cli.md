@@ -184,6 +184,21 @@ get-hired unlink telegram
 
 Unlinking removes the saved token and chat binding locally. Revoke the token with BotFather separately if you also want to invalidate it at Telegram. Gmail can be configured and authorized interactively with `/setup gmail` (or `get-hired setup gmail`). The existing `get-hired gmail setup` and `get-hired gmail auth` commands remain available.
 
+## Dashboard review
+
+Open `/dashboard` in chat or run `get-hired dashboard`. Use **Tab** and **Shift+Tab** to move between views. **/** or **Ctrl+P** opens the view picker. Type part of a name and press **Enter**. **Esc** closes the picker or confirmation first, then the dashboard.
+
+- **1 Home** shows workspace totals and a suggested next step. **r** reloads the database and keeps the selected record if it is still in the list. **p** pauses or resumes the worker.
+- **2 Roles** starts with the 50 most recent listings. Press **m** for the top 50 scored or researched roles at or above your configured threshold, ranked across all saved listings. Press **m** again for recent roles. The details include fit reasons, source, role ID and the job description when available. To record progress in your shell, substitute that ID in `get-hired feedback ID interviewed`. Other outcomes include `replied`, `offer`, `rejected` and `withdrawn`.
+- **3 Drafts** and **4 Applications** show all open work followed by up to 50 recent history items in each view. Chat shows the first 20 open items by default. Explicit status filters such as `/drafts sent` and `/apply submitted` still work. Use **↑/↓** or **j/k** to select a row. **PgUp/PgDn** page through the selected preview and **Home/End** jump to its first or last page.
+- **5 Profile** lets you switch between the résumé and evidence with **e**. **6 Integrations** shows connection status and setup commands. **7 Audit** shows the 50 most recent events.
+
+Check the destination and claims before approving an email. Check the form answers and open the saved screenshot before approving an application. Only answers included in the selected form appear in its preview. They may contain personal information. For a missing answer, use `get-hired answers add` in your shell, then `/apply prepare ID` in chat and inspect the new form. If a CAPTCHA interrupts submission, check the employer's portal and finish there if needed. Use **c** only after confirming that you submitted the form yourself.
+
+Press **a** to approve or **x** to skip when offered. Read the confirmation and press **y** to proceed or **n** or **Esc** to cancel. In live mode, approval can deliver immediately. Offline demo and dry-run approvals simulate delivery and keep the item pending. Either `dry_run` or `safety.dry_run` being true enables dry run. Use `get-hired config set-dry-run false` to turn both off when ready. Skipping and recording manual completion update local records even in dry run. If the draft, recipient or form changes during review, refresh and check it again.
+
+The dashboard needs an interactive UTF-8 terminal. Resize to at least 36 × 12 and enlarge the window if a confirmation cannot fit. Shrinking below the minimum cancels the confirmation. Set `NO_COLOR=1` for monochrome. Text direction and shaping depend on the terminal. With `TERM=dumb` or redirected input or output, use `get-hired status` and the plain list and show commands.
+
 ## Running and reviewing work
 
 A chat window provides advice and explicit commands. Keep `serve` running, or enable the platform's supervised service, for scheduled background work:

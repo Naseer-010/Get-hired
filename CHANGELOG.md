@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show open reviews before history and add a best-match view, full role details and contextual dashboard previews.
+- Confirm dashboard decisions, check for stale approvals and preserve manual CAPTCHA handoffs.
+- Honor either dry-run setting consistently in the delivery pipeline and status displays.
+
 - Reduce CLI startup stack use, reserve 8 MiB for the MSVC executable and check startup before Windows integration tests.
 - Document model setup, slash commands and shell workflows, and expand the console command picker.
 - Moved the landing page into its own repository directory.
