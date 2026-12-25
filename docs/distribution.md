@@ -140,6 +140,8 @@ python3 scripts/smoke_npm.py --dist "$out" --target x86_64-unknown-linux-gnu
 
 ### Recovery
 
+For `ENEEDAUTH`, look for `npm verbose oidc` in the publish step. If GitHub issued an identity but npm rejected the exchange, check the trusted publisher on the package named in the failed request. Each package needs its own configuration. From a signed-in maintainer account, run `npm trust list <package>` or open the package settings and compare the case-sensitive values with the setup above. Check that direct publishing is enabled on all three before retrying.
+
 Use **Actions → Build release packages → Re-run failed jobs** to retry with the original tested artifacts. Publication across three packages is sequential. A retry skips identical published tarballs and stops on conflicting bytes or a newer release. If a later push has already shipped, fix forward on `master`. A partial release can consume a patch number. Never reuse an npm version for different contents. For a failed public install check, inspect `npm view get-hired dist-tags` and run **Verify published npm package** with the exact version or `latest`.
 
 ## Other distributions

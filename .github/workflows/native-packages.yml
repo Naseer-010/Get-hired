@@ -165,7 +165,14 @@ jobs:
       - name: Publish verified binaries, then the entry package
         env:
           VERSION: ${{ needs.version.outputs.version }}
-        run: python3 scripts/npm_release.py publish release-builds "$VERSION" "$GITHUB_SHA"
+          # npm otherwise hides the OIDC exchange error behind ENEEDAUTH.
+          NPM_CONFIG_LOGLEVEL: verbose
+        run: |
+          if [[ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" || -z "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" ]]; then
+            echo "::error::GitHub did not provide OIDC access. Check id-token: write on publish-npm."
+            exit 1
+          fi
+          python3 scripts/npm_release.py publish release-builds "$VERSION" "$GITHUB_SHA"
 
   verify-public-install:
     needs: [version, publish-npm]
