@@ -188,9 +188,7 @@ pub async fn build_pipeline(
 ) -> Result<(Arc<Pipeline>, Option<Arc<TelegramChannel>>)> {
     let faux = faux || config.offline_demo();
     let mut effective_config = config.clone();
-    if faux {
-        effective_config.apply_cli_overrides(true);
-    }
+    effective_config.apply_cli_overrides(config.effective_dry_run(faux));
     let config = &effective_config;
     if !config.auto_approve_sources.is_empty() {
         tracing::warn!("auto_approve_sources is ignored: outbound actions require user approval");

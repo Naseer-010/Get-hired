@@ -230,7 +230,7 @@ impl Contact {
 }
 
 /// A drafted message (email, DM, etc.).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     #[serde(default)]
     pub id: Id,
@@ -334,7 +334,7 @@ impl fmt::Display for MessageChannel {
 }
 
 /// A job application record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Application {
     #[serde(default)]
     pub id: Id,

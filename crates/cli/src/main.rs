@@ -688,7 +688,7 @@ async fn cmd_serve(
 
         println!("Starting get-hired agent server...");
         println!("   Database:       {}", config.database_path);
-        println!("   Dry-run:        {}", config.dry_run);
+        println!("   Dry-run:        {}", config.effective_dry_run(offline));
         println!("   Faux mode:      {offline}");
         println!("   Discover cron:  {}", config.schedule.discover_cron);
         println!("   Track cron:     {}", config.schedule.track_cron);
@@ -882,7 +882,8 @@ async fn cmd_run(
 
     println!(
         "\nPipeline Run Complete (faux={}, dry_run={}):",
-        faux, config.dry_run
+        faux,
+        config.effective_dry_run(faux)
     );
     println!("   Discovered:              {}", report.discovered);
     println!("   Deduped (skipped):       {}", report.deduped_skipped);
@@ -1384,7 +1385,7 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
 
     println!("\nget-hired Status\n");
     println!("   Database:      {}", config.database_path);
-    println!("   Dry-run:       {}", config.dry_run);
+    println!("   Dry-run:       {}", config.effective_dry_run(false));
     println!(
         "   Profile:       {}",
         profile
@@ -1753,7 +1754,7 @@ async fn cmd_telegram(
             let items = pipeline
                 .build_digest_items(min_score, limit as i64, &HashMap::new())
                 .await?;
-            let messages = format_digest_messages(&items, config.dry_run);
+            let messages = format_digest_messages(&items, config.effective_dry_run(preview));
 
             if preview {
                 println!("\n--- Telegram Digest Preview ({} items) ---", items.len());
