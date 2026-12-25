@@ -10,7 +10,6 @@ use review::{confirmation, draw_reviews, Decision};
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{
@@ -21,7 +20,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, Wrap};
@@ -39,7 +38,7 @@ use get_hired_store::Database;
 
 use crate::config::AppConfig;
 use crate::runtime;
-use crate::terminal_ui::{centered, surface, INK, MUTED, PANEL, SELECTION, SIGNAL, TEXT, WORDMARK};
+use crate::terminal_ui::{surface, INK, MUTED, PANEL, SELECTION, SIGNAL, TEXT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -124,6 +123,8 @@ struct TuiState {
     scroll: usize,
     show_evidence: bool,
     selected_opp: usize,
+    matches_only: bool,
+    min_score: f64,
     selected_draft: usize,
     selected_app: usize,
     paused: bool,
@@ -145,11 +146,23 @@ fn retained_index<T>(old: &[T], new: &[T], index: usize, id: impl Fn(&T) -> &str
         .unwrap_or(0)
 }
 
+async fn load_roles(
+    db: &Database,
+    min_score: f64,
+    matches_only: bool,
+) -> Result<Vec<OpportunityRow>> {
+    Ok(if matches_only {
+        OpportunityRepo::top_for_digest(db.pool(), min_score, 50).await?
+    } else {
+        OpportunityRepo::recent(db.pool(), 50).await?
+    })
+}
+
 impl TuiState {
-    async fn load(db: &Database) -> Result<Self> {
+    async fn load(db: &Database, min_score: f64, matches_only: bool) -> Result<Self> {
         let profile = ProfileRepo::load(db.pool()).await?;
         let evidence = EvidenceRepo::all(db.pool()).await?;
-        let opportunities = OpportunityRepo::recent(db.pool(), 50).await?;
+        let opportunities = load_roles(db, min_score, matches_only).await?;
         let drafts = ReviewRepo::drafts(db.pool(), 50).await?;
         let applications = ReviewRepo::applications(db.pool(), 50).await?;
         let counts = ReviewRepo::counts(db.pool()).await?;
@@ -171,6 +184,8 @@ impl TuiState {
             scroll: 0,
             show_evidence: false,
             selected_opp: 0,
+            matches_only,
+            min_score,
             selected_draft: 0,
             selected_app: 0,
             paused,
@@ -188,7 +203,7 @@ impl TuiState {
     }
 
     async fn refresh(&mut self, db: &Database) -> bool {
-        match Self::load(db).await {
+        match Self::load(db, self.min_score, self.matches_only).await {
             Ok(fresh) => {
                 let tab = self.active_tab;
                 let show_evidence = self.show_evidence;
@@ -224,6 +239,24 @@ impl TuiState {
                 self.status_msg = format!("Refresh error: {}", e);
                 false
             }
+        }
+    }
+
+    async fn toggle_matches(&mut self, db: &Database) {
+        let result = load_roles(db, self.min_score, !self.matches_only).await;
+        match result {
+            Ok(items) => {
+                self.matches_only = !self.matches_only;
+                self.opportunities = items;
+                self.selected_opp = 0;
+                self.scroll = 0;
+                self.selected_detail = if let Some(opp) = self.opportunities.first() {
+                    Some(load_detail(db, &opp.id).await)
+                } else {
+                    None
+                };
+            }
+            Err(error) => self.status_msg = format!("Could not load roles: {error}"),
         }
     }
 
@@ -293,7 +326,7 @@ pub(crate) async fn run_dashboard(
         "Dashboard needs an interactive terminal. Use get-hired status for plain text."
     );
     let faux = faux || config.offline_demo();
-    let mut state = TuiState::load(db).await?;
+    let mut state = TuiState::load(db, config.safety.min_score_threshold, false).await?;
     let mut review_config = config.clone();
     review_config.mcp.enabled = false;
     let (pipeline, _) = runtime::build_pipeline(&review_config, db, faux, None).await?;
@@ -395,180 +428,170 @@ async fn event_loop(
         if let Some(viewport) = document_viewport {
             state.scroll = state.scroll.min(viewport.last_offset);
         }
-        let document_scroll_limit = document_viewport.map(|viewport| viewport.last_offset);
+        let document_scroll_limit = document_viewport.map_or(0, |viewport| viewport.last_offset);
         let page_step = document_viewport.map_or(4, |viewport| viewport.page_step);
 
-        if event::poll(Duration::from_millis(200))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Release
-                    || (key.kind == KeyEventKind::Repeat
-                        && !matches!(
-                            key.code,
-                            KeyCode::Down
-                                | KeyCode::Up
-                                | KeyCode::PageUp
-                                | KeyCode::PageDown
-                                | KeyCode::Backspace
-                                | KeyCode::Char('j' | 'k')
-                        ))
+        if let Event::Key(key) = event::read()? {
+            if key.kind == KeyEventKind::Release
+                || (key.kind == KeyEventKind::Repeat
+                    && !matches!(
+                        key.code,
+                        KeyCode::Down
+                            | KeyCode::Up
+                            | KeyCode::PageUp
+                            | KeyCode::PageDown
+                            | KeyCode::Backspace
+                            | KeyCode::Char('j' | 'k')
+                    ))
+            {
+                continue;
+            }
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            if ctrl && key.code == KeyCode::Char('c') {
+                return Err(crate::terminal_ui::Interrupted.into());
+            }
+            if small {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    return Ok(());
+                }
+                continue;
+            }
+            if let Some(decision) = pending {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('n' | 'q')) {
+                    pending = None;
+                } else if can_confirm && key.code == KeyCode::Char('y') && key.modifiers.is_empty()
                 {
-                    continue;
-                }
-                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                if ctrl && key.code == KeyCode::Char('c') {
-                    return Err(crate::terminal_ui::Interrupted.into());
-                }
-                if small {
-                    if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-                        return Ok(());
-                    }
-                    continue;
-                }
-                if let Some(decision) = pending {
-                    if matches!(key.code, KeyCode::Esc | KeyCode::Char('n' | 'q')) {
-                        pending = None;
-                    } else if can_confirm
-                        && key.code == KeyCode::Char('y')
-                        && key.modifiers.is_empty()
-                    {
-                        pending = None;
-                        match state.decide(pipeline, decision).await {
-                            Ok(message) => {
-                                if state.refresh(db).await {
-                                    state.status_msg = message;
-                                } else {
-                                    state.status_msg =
-                                        format!("{message} · Refresh failed, press r");
-                                }
-                            }
-                            Err(error) => {
-                                state.refresh(db).await;
-                                state.status_msg = format!("! {error}");
+                    pending = None;
+                    match state.decide(pipeline, decision).await {
+                        Ok(message) => {
+                            if state.refresh(db).await {
+                                state.status_msg = message;
+                            } else {
+                                state.status_msg = format!("{message} · Refresh failed, press r");
                             }
                         }
+                        Err(error) => {
+                            state.refresh(db).await;
+                            state.status_msg = format!("! {error}");
+                        }
                     }
-                    continue;
                 }
-                if let Some(menu) = palette.as_mut() {
-                    match key.code {
-                        KeyCode::Esc => palette = None,
-                        KeyCode::Enter => {
-                            if let Some(tab) = menu.matches().get(menu.selected) {
-                                state.navigate(*tab);
-                                palette = None;
-                            }
-                        }
-                        KeyCode::Up => menu.selected = menu.selected.saturating_sub(1),
-                        KeyCode::Down => {
-                            menu.selected =
-                                (menu.selected + 1).min(menu.matches().len().saturating_sub(1))
-                        }
-                        KeyCode::Backspace => {
-                            menu.query.pop();
-                            menu.selected = 0;
-                        }
-                        KeyCode::Char(ch)
-                            if !key
-                                .modifiers
-                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                        {
-                            menu.query.push(ch);
-                            menu.selected = 0;
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
-                if (ctrl && key.code == KeyCode::Char('p')) || key.code == KeyCode::Char('/') {
-                    palette = Some(Palette::default());
-                    continue;
-                }
-                if ctrl || key.modifiers.contains(KeyModifiers::ALT) {
-                    continue;
-                }
-                state.status_msg.clear();
-                if let Some(decision) = state.decision_for(key.code) {
-                    pending = Some(decision);
-                    continue;
-                }
+                continue;
+            }
+            if let Some(menu) = palette.as_mut() {
                 match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Tab | KeyCode::Right => state.navigate(state.active_tab.next()),
-                    KeyCode::BackTab | KeyCode::Left => state.navigate(state.active_tab.prev()),
-                    KeyCode::Char(digit @ '1'..='7') => {
-                        state.navigate(Tab::ALL[(digit as u8 - b'1') as usize]);
+                    KeyCode::Esc => palette = None,
+                    KeyCode::Enter => {
+                        if let Some(tab) = menu.matches().get(menu.selected) {
+                            state.navigate(*tab);
+                            palette = None;
+                        }
                     }
-                    KeyCode::PageDown => {
-                        state.scroll = state.scroll.saturating_add(page_step).min(
-                            document_scroll_limit.unwrap_or_else(|| {
-                                state.audit.len().max(state.evidence.len()).max(32)
-                            }),
-                        )
+                    KeyCode::Up => menu.selected = menu.selected.saturating_sub(1),
+                    KeyCode::Down => {
+                        menu.selected =
+                            (menu.selected + 1).min(menu.matches().len().saturating_sub(1))
                     }
-                    KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(page_step),
-                    KeyCode::Home if document_scroll_limit.is_some() => state.scroll = 0,
-                    KeyCode::End if document_scroll_limit.is_some() => {
-                        state.scroll = document_scroll_limit.unwrap_or_default()
+                    KeyCode::Backspace => {
+                        menu.query.pop();
+                        menu.selected = 0;
                     }
-                    KeyCode::Down | KeyCode::Char('j') => match state.active_tab {
-                        Tab::Opportunities => {
-                            state.move_opp_selection(db, 1).await;
-                            state.scroll = 0;
-                        }
-                        Tab::DraftsTracking => {
-                            state.move_draft_selection(1);
-                            state.scroll = 0;
-                        }
-                        Tab::Applications => {
-                            state.move_app_selection(1);
-                            state.scroll = 0;
-                        }
-                        _ => {
-                            state.scroll = state.scroll.saturating_add(1).min(
-                                document_scroll_limit
-                                    .unwrap_or_else(|| state.audit.len().max(state.evidence.len())),
-                            )
-                        }
-                    },
-                    KeyCode::Up | KeyCode::Char('k') => match state.active_tab {
-                        Tab::Opportunities => {
-                            state.move_opp_selection(db, -1).await;
-                            state.scroll = 0;
-                        }
-                        Tab::DraftsTracking => {
-                            state.move_draft_selection(-1);
-                            state.scroll = 0;
-                        }
-                        Tab::Applications => {
-                            state.move_app_selection(-1);
-                            state.scroll = 0;
-                        }
-                        _ => state.scroll = state.scroll.saturating_sub(1),
-                    },
-                    KeyCode::Char('e') if state.active_tab == Tab::ProfileEvidence => {
-                        state.show_evidence = !state.show_evidence;
-                        state.scroll = 0;
-                        state.status_msg.clear();
-                    }
-                    KeyCode::Char('p') => {
-                        state.paused = !state.paused;
-                        pipeline.set_paused(state.paused).await;
-                        let ev = if state.paused {
-                            "pipeline_paused"
-                        } else {
-                            "pipeline_resumed"
-                        };
-                        let _ = AuditRepo::log(db.pool(), ev, None, None).await;
-                        state.status_msg = format!(
-                            "Pipeline {} (logged to audit_log)",
-                            if state.paused { "PAUSED" } else { "RESUMED" }
-                        );
-                    }
-                    KeyCode::Char('r') => {
-                        state.refresh(db).await;
+                    KeyCode::Char(ch)
+                        if !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        menu.query.push(ch);
+                        menu.selected = 0;
                     }
                     _ => {}
                 }
+                continue;
+            }
+            if (ctrl && key.code == KeyCode::Char('p')) || key.code == KeyCode::Char('/') {
+                palette = Some(Palette::default());
+                continue;
+            }
+            if ctrl || key.modifiers.contains(KeyModifiers::ALT) {
+                continue;
+            }
+            state.status_msg.clear();
+            if let Some(decision) = state.decision_for(key.code) {
+                pending = Some(decision);
+                continue;
+            }
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Tab | KeyCode::Right => state.navigate(state.active_tab.next()),
+                KeyCode::BackTab | KeyCode::Left => state.navigate(state.active_tab.prev()),
+                KeyCode::Char(digit @ '1'..='7') => {
+                    state.navigate(Tab::ALL[(digit as u8 - b'1') as usize]);
+                }
+                KeyCode::PageDown => {
+                    state.scroll = state
+                        .scroll
+                        .saturating_add(page_step)
+                        .min(document_scroll_limit)
+                }
+                KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(page_step),
+                KeyCode::Home => state.scroll = 0,
+                KeyCode::End => state.scroll = document_scroll_limit,
+                KeyCode::Down | KeyCode::Char('j') => match state.active_tab {
+                    Tab::Opportunities => {
+                        state.move_opp_selection(db, 1).await;
+                        state.scroll = 0;
+                    }
+                    Tab::DraftsTracking => {
+                        state.move_draft_selection(1);
+                        state.scroll = 0;
+                    }
+                    Tab::Applications => {
+                        state.move_app_selection(1);
+                        state.scroll = 0;
+                    }
+                    _ => state.scroll = state.scroll.saturating_add(1).min(document_scroll_limit),
+                },
+                KeyCode::Up | KeyCode::Char('k') => match state.active_tab {
+                    Tab::Opportunities => {
+                        state.move_opp_selection(db, -1).await;
+                        state.scroll = 0;
+                    }
+                    Tab::DraftsTracking => {
+                        state.move_draft_selection(-1);
+                        state.scroll = 0;
+                    }
+                    Tab::Applications => {
+                        state.move_app_selection(-1);
+                        state.scroll = 0;
+                    }
+                    _ => state.scroll = state.scroll.saturating_sub(1),
+                },
+                KeyCode::Char('m') if state.active_tab == Tab::Opportunities => {
+                    state.toggle_matches(db).await;
+                }
+                KeyCode::Char('e') if state.active_tab == Tab::ProfileEvidence => {
+                    state.show_evidence = !state.show_evidence;
+                    state.scroll = 0;
+                    state.status_msg.clear();
+                }
+                KeyCode::Char('p') => {
+                    state.paused = !state.paused;
+                    pipeline.set_paused(state.paused).await;
+                    let ev = if state.paused {
+                        "pipeline_paused"
+                    } else {
+                        "pipeline_resumed"
+                    };
+                    let _ = AuditRepo::log(db.pool(), ev, None, None).await;
+                    state.status_msg = format!(
+                        "Pipeline {} (logged to audit_log)",
+                        if state.paused { "PAUSED" } else { "RESUMED" }
+                    );
+                }
+                KeyCode::Char('r') => {
+                    state.refresh(db).await;
+                }
+                _ => {}
             }
         }
     }
@@ -607,8 +630,10 @@ fn draw_ui(
     .areas(area);
     let mode = if faux {
         "OFFLINE DEMO"
-    } else if config.dry_run || config.safety.dry_run {
+    } else if config.effective_dry_run(faux) {
         "DRY RUN"
+    } else if header.width < 40 {
+        "LIVE"
     } else {
         "LIVE · APPROVAL REQUIRED"
     };
@@ -618,36 +643,40 @@ fn draw_ui(
                 "Get Hired",
                 Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("  /  {}   ·   {mode}", state.active_tab.title()),
-                Style::default().fg(MUTED),
-            ),
+            Span::styled(format!("  ·  {mode}"), Style::default().fg(MUTED)),
         ])),
         header,
     );
     if header.height >= 2 {
         let mut tabs = Vec::new();
-        let show_all = header.width >= 91;
         for tab in Tab::ALL {
-            let label = if show_all || tab == state.active_tab {
+            let active = tab == state.active_tab;
+            let label = if header.width >= 95 || (header.width < 65 && active) {
                 tab.title()
+            } else if header.width >= 65 {
+                [
+                    "Home", "Roles", "Drafts", "Forms", "Profile", "Links", "Audit",
+                ][tab.index()]
             } else {
                 ""
             };
-            let style = if tab == state.active_tab {
-                Style::default().bg(SELECTION).fg(SIGNAL)
+            let style = if active {
+                Style::default()
+                    .bg(SELECTION)
+                    .fg(SIGNAL)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else {
                 Style::default().fg(MUTED)
             };
-            tabs.push(Span::styled(
-                if label.is_empty() {
-                    format!(" {} ", tab.index() + 1)
-                } else {
-                    format!(" {} {label} ", tab.index() + 1)
-                },
-                style,
-            ));
-            tabs.push(Span::raw(" "));
+            let label = if label.is_empty() {
+                String::new()
+            } else {
+                format!(" {label}")
+            };
+            tabs.push(Span::styled(format!("{}{label} ", tab.index() + 1), style));
+            if header.width >= 65 {
+                tabs.push(Span::raw(" "));
+            }
         }
         f.render_widget(
             Paragraph::new(Line::from(tabs)),
@@ -658,7 +687,7 @@ fn draw_ui(
     let mut document_viewport = None;
     match state.active_tab {
         Tab::Dashboard => draw_dashboard(f, content, state),
-        Tab::Opportunities => draw_opportunities(f, content, state),
+        Tab::Opportunities => document_viewport = Some(draw_opportunities(f, content, state)),
         Tab::DraftsTracking | Tab::Applications => {
             document_viewport = Some(draw_reviews(f, content, state))
         }
@@ -672,7 +701,7 @@ fn draw_ui(
                 state.scroll,
             ));
         }
-        Tab::AuditLog => draw_audit_log(f, content, state),
+        Tab::AuditLog => document_viewport = Some(draw_audit_log(f, content, state)),
     }
     let actions = match state.active_tab {
         Tab::DraftsTracking | Tab::Applications => match state.decisions() {
@@ -680,10 +709,15 @@ fn draw_ui(
             [Decision::Complete, ..] if status.width < 48 => "↑↓  PgDn  c complete  x skip",
             [Decision::Approve, ..] => "↑↓ select  PgUp/PgDn read  a approve  x skip",
             [Decision::Complete, ..] => "↑↓ select  PgUp/PgDn read  c complete  x skip",
-            [Decision::Skip] => "↑↓ select  PgUp/PgDn read  x skip",
+            [Decision::Skip] => "↑↓ select  PgDn read  x skip",
             _ => "↑↓ select  PgUp/PgDn read",
         },
-        Tab::Opportunities => "↑↓ select  PgUp/PgDn read details",
+        Tab::Opportunities if state.matches_only => "↑↓ select  m recent  PgDn read",
+        Tab::Opportunities if status.width < 48 => "↑↓ select  m matches  PgDn read",
+        Tab::Opportunities => "↑↓ select  m best matches  PgUp/PgDn read",
+        Tab::AuditLog => "↑↓ scroll  PgUp/PgDn page",
+        Tab::ProfileEvidence if status.width < 40 && state.show_evidence => "↑↓ scroll  e overview",
+        Tab::ProfileEvidence if status.width < 40 => "↑↓ scroll  e evidence",
         Tab::ProfileEvidence if state.show_evidence => "↑↓ scroll  PgUp/PgDn page  e overview",
         Tab::ProfileEvidence => "↑↓ scroll  PgUp/PgDn page  e evidence",
         Tab::ConfigKeys => "↑↓ scroll  Esc close dashboard",
@@ -699,7 +733,7 @@ fn draw_ui(
         status,
     );
     let navigation = if footer.width >= 57 {
-        " Tab switch view  / or Ctrl+P views  Esc close dashboard "
+        " Tab switch  / views  r refresh  Esc close dashboard "
     } else {
         " Tab views  / find  Esc close "
     };
@@ -711,48 +745,85 @@ fn draw_ui(
 }
 
 fn draw_dashboard(f: &mut Frame, area: Rect, state: &TuiState) {
-    let pending = state.counts.drafts;
-    let (title, profile) = (
-        if state.paused {
-            "BACKGROUND WORK PAUSED"
-        } else {
-            "CAREER WORKSPACE"
-        },
-        state
-            .profile
-            .as_ref()
-            .map(|profile| profile.name.as_str())
-            .unwrap_or("No profile loaded"),
-    );
+    let counts = &state.counts;
+    let attention = counts.filling + counts.failed;
     let accent = Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD);
     let dim = Style::default().fg(MUTED);
     let mut lines = Vec::new();
-    if area.width >= 44 && area.height >= 16 {
-        lines.extend(WORDMARK.iter().map(|line| Line::styled(*line, accent)));
-        lines.push(Line::raw(""));
+    if state.paused {
+        lines.push(Line::styled("Background work paused", accent));
     }
-    lines.push(Line::styled(title, accent));
-    lines.push(Line::styled(
-        format!("{profile}  ·  {} evidence entries", state.evidence.len()),
-        dim,
-    ));
-    lines.push(Line::raw(""));
-    lines.push(Line::from(format!(
-        "{} opportunities    {} drafts pending    {} applications",
-        state.opportunity_count, pending, state.counts.applications
+    let wide = area.width >= 54 && area.height >= 16;
+    if wide {
+        let name = state.profile.as_ref().map_or("No profile", |p| &p.name);
+        lines.push(item_title(format!(
+            "{name}  ·  {} evidence entries",
+            state.evidence.len()
+        )));
+        lines.push(Line::default());
+    }
+    let next = if counts.pending > 0 {
+        "4  Check forms before submission"
+    } else if attention > 0 {
+        "4  Resolve application issues"
+    } else if counts.drafts > 0 {
+        "3  Review outreach"
+    } else if state.profile.is_none() {
+        "In chat, run /profile setup"
+    } else if state.opportunity_count == 0 {
+        "In chat, run /search"
+    } else {
+        "2  Compare roles · m for matches"
+    };
+    lines.push(Line::styled("Next step", accent));
+    lines.push(item_title(next.to_string()));
+    lines.push(Line::default());
+    lines.push(Line::raw(format!(
+        "2  Roles          {} saved",
+        state.opportunity_count
     )));
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        "/opportunities   /drafts   /applications",
-        accent,
-    ));
-    lines.push(Line::styled(
-        "Use get-hired chat to run a search or change settings.",
-        dim,
-    ));
-    let padding = area.height.saturating_sub(lines.len() as u16) / 2;
-    let center = Rect::new(area.x, area.y + padding, area.width, area.height - padding);
-    f.render_widget(centered(lines).wrap(Wrap { trim: true }), center);
+    lines.push(Line::raw(format!(
+        "3  Drafts         {} to review",
+        counts.drafts
+    )));
+    lines.push(Line::raw(format!(
+        "4  Applications   {} to review",
+        counts.pending
+    )));
+    if attention > 0 {
+        lines.push(Line::styled(
+            format!("                  {attention} need input"),
+            accent,
+        ));
+    }
+    if wide {
+        lines.push(Line::default());
+        lines.push(Line::styled("Activity", accent));
+        lines.push(Line::raw(format!(
+            "{} sent  ·  {} replies  ·  {} follow-ups queued",
+            counts.sent, counts.replies, counts.scheduled
+        )));
+        lines.push(Line::raw(format!(
+            "{} applications submitted",
+            counts.submitted
+        )));
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "5 Profile     6 Integrations     7 Audit log",
+            dim,
+        ));
+    }
+    let width = area.width.min(60);
+    let top = area.height.saturating_sub(lines.len() as u16) / 2;
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + top,
+            width,
+            area.height - top,
+        ),
+    );
 }
 
 fn draw_palette(f: &mut Frame, palette: &Palette) {
@@ -788,7 +859,16 @@ fn draw_palette(f: &mut Frame, palette: &Palette) {
             Style::default().fg(MUTED)
         };
         lines.push(Line::styled(
-            format!(" {:<16} {}", tab.command(), tab.title()),
+            format!(
+                "{} {:<16} {}",
+                if palette.selected == index {
+                    "›"
+                } else {
+                    " "
+                },
+                tab.command(),
+                tab.title()
+            ),
             style,
         ));
     }
@@ -810,136 +890,162 @@ fn draw_palette(f: &mut Frame, palette: &Palette) {
     );
 }
 
-fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(area);
+fn fit(score: Option<f64>) -> String {
+    score
+        .map(|s| format!("{:.0}%", s * 100.0))
+        .unwrap_or_else(|| "—".into())
+}
 
-    let opp_rows: Vec<Row> = state
+fn draw_opportunities(f: &mut Frame, area: Rect, state: &TuiState) -> DocumentViewport {
+    let Some(opp) = state.opportunities.get(state.selected_opp) else {
+        let hint = if state.matches_only {
+            format!(
+                "No scored or researched roles at {:.0}% or above. Press m to see recent roles.",
+                state.min_score * 100.0
+            )
+        } else {
+            "Run /search in chat to find and score roles, then press r to refresh.".into()
+        };
+        return draw_document(f, area, " No roles ", vec![Line::raw(hint)], 0);
+    };
+    let [list, detail] = Layout::vertical([
+        Constraint::Length((area.height / 3).clamp(3, 10)),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    let capacity = usize::from(list.height.saturating_sub(2));
+    let first = state
+        .selected_opp
+        .saturating_sub(capacity.saturating_sub(1));
+    let rows = state
         .opportunities
         .iter()
         .enumerate()
-        .skip(
-            state
-                .selected_opp
-                .saturating_sub(rows[0].height.saturating_sub(3) as usize),
-        )
-        .map(|(i, o)| {
-            let style = if i == state.selected_opp {
-                Style::default().bg(SELECTION).fg(TEXT)
+        .skip(first)
+        .take(capacity)
+        .map(|(i, item)| {
+            let selected = i == state.selected_opp;
+            let mut cells = vec![
+                Cell::from(if selected { "›" } else { " " }),
+                Cell::from(fit(item.score)),
+                Cell::from(item.company.as_str()),
+                Cell::from(item.title.as_str()),
+            ];
+            if list.width >= 64 {
+                cells.push(Cell::from(item.stage.as_str()));
+            }
+            let row = Row::new(cells);
+            if selected {
+                row.style(
+                    Style::default()
+                        .bg(SELECTION)
+                        .fg(TEXT)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default()
-            };
-            Row::new(vec![
-                Cell::from(o.stage.clone()),
-                Cell::from(
-                    o.score
-                        .map(|s| format!("{:.0}%", s * 100.0))
-                        .unwrap_or_else(|| "-".to_string()),
-                ),
-                Cell::from(o.source.clone()),
-                Cell::from(o.company.clone()),
-                Cell::from(o.title.clone()),
-            ])
-            .style(style)
-        })
-        .collect();
-
-    let table = Table::new(
-        opp_rows,
-        [
-            Constraint::Fill(3),
-            Constraint::Length(5),
-            Constraint::Fill(2),
-            Constraint::Fill(3),
-            Constraint::Fill(7),
-        ],
-    )
-    .header(
-        Row::new(vec!["Stage", "Score", "Source", "Company", "Title"])
-            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
-    )
-    .block(surface(format!(
-        " Opportunities ({}, use j/k to inspect) ",
-        state.opportunities.len()
-    )));
-    f.render_widget(table, rows[0]);
-
-    let detail_lines = if let Some(opp) = state.opportunities.get(state.selected_opp) {
-        let mut lines = vec![
-            Line::from(Span::styled(
-                format!("{} — {}", opp.company, opp.title),
-                Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD),
-            )),
-            Line::from(format!("URL: {}", opp.url.as_deref().unwrap_or("(none)"))),
-            Line::from(format!(
-                "Location: {} | Stage: {} | Score: {}",
-                opp.location.as_deref().unwrap_or("unspecified"),
-                opp.stage,
-                opp.score
-                    .map(|s| format!("{:.2}", s))
-                    .unwrap_or_else(|| "-".to_string())
-            )),
-        ];
-
-        if let Some(ref reasons_raw) = opp.score_reasons {
-            if let Ok(reasons) = serde_json::from_str::<Vec<String>>(reasons_raw) {
-                if !reasons.is_empty() {
-                    lines.push(Line::from(format!("Fit Reasons: {}", reasons.join("; "))));
-                }
+                row
             }
-        }
-
-        if let Some(ref det) = state.selected_detail {
-            if let Some(ref dossier) = det.dossier {
-                if let Some(ref sum) = dossier.company_summary {
-                    lines.push(Line::from(format!("Summary: {}", sum)));
-                }
-                if let Some(ref hook) = dossier.hook {
-                    lines.push(Line::from(Span::styled(
-                        format!("Outreach Hook: {}", hook),
-                        Style::default().fg(Color::Green),
-                    )));
-                }
-                if !dossier.tech_stack.is_empty() {
-                    lines.push(Line::from(format!(
-                        "Tech Stack: {}",
-                        dossier.tech_stack.join(", ")
-                    )));
-                }
-            }
-            if !det.contacts.is_empty() {
-                let c_str: Vec<String> = det
-                    .contacts
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{} ({})",
-                            c.name,
-                            c.email
-                                .as_deref()
-                                .or(c.twitter.as_deref())
-                                .or(c.role.as_deref())
-                                .unwrap_or("contact")
-                        )
-                    })
-                    .collect();
-                lines.push(Line::from(format!("Contacts: {}", c_str.join(", "))));
-            }
-        }
-        lines
+        });
+    let mut widths = vec![
+        Constraint::Length(1),
+        Constraint::Length(5),
+        Constraint::Fill(2),
+        Constraint::Fill(4),
+    ];
+    let mut header = vec!["", "Fit", "Company", "Role"];
+    if list.width >= 64 {
+        widths.push(Constraint::Length(16));
+        header.push("Stage");
+    }
+    let view = if state.matches_only {
+        "Best matches"
     } else {
-        vec![Line::from(
-            "No opportunities discovered yet. Run `get-hired run` (or `get-hired run --faux`).",
-        )]
+        "Recent roles"
     };
+    f.render_widget(
+        Table::new(rows, widths)
+            .header(Row::new(header).style(Style::default().fg(MUTED)))
+            .block(surface(format!(
+                " {view} · {} of {} ",
+                state.selected_opp + 1,
+                state.opportunities.len()
+            ))),
+        list,
+    );
+    let location = opp.location.as_deref().unwrap_or("Location unspecified");
+    let remote = match opp.remote {
+        Some(true) => " · Remote",
+        Some(false) => " · On-site or hybrid",
+        None => "",
+    };
+    let mut lines = vec![
+        item_title(format!("{} · {}", opp.company, opp.title)),
+        Line::raw(format!(
+            "{location}{remote} · {} · {}",
+            opp.source, opp.stage
+        )),
+        Line::styled(
+            format!("Fit  {}", fit(opp.score)),
+            Style::default().fg(SIGNAL),
+        ),
+    ];
+    if let Some(ref reasons_raw) = opp.score_reasons {
+        if let Ok(reasons) = serde_json::from_str::<Vec<String>>(reasons_raw) {
+            if !reasons.is_empty() {
+                append_bullets(&mut lines, &reasons);
+            }
+        }
+    }
 
-    let detail = Paragraph::new(detail_lines)
-        .scroll((state.scroll.min(u16::MAX as usize) as u16, 0))
-        .block(surface(" Role details "))
-        .wrap(Wrap { trim: false });
-    f.render_widget(detail, rows[1]);
+    if let Some(url) = &opp.url {
+        lines.push(Line::raw(url.clone()));
+    }
+    lines.push(Line::styled(
+        format!("Role ID · {}", opp.id),
+        Style::default().fg(MUTED),
+    ));
+    if let Some(ref det) = state.selected_detail {
+        if let Some(ref dossier) = det.dossier {
+            if let Some(ref sum) = dossier.company_summary {
+                lines.push(Line::from(format!("Summary: {}", sum)));
+            }
+            if let Some(ref hook) = dossier.hook {
+                lines.push(Line::from(Span::styled(
+                    format!("Outreach Hook: {}", hook),
+                    Style::default().fg(SIGNAL),
+                )));
+            }
+            if !dossier.tech_stack.is_empty() {
+                lines.push(Line::from(format!(
+                    "Tech Stack: {}",
+                    dossier.tech_stack.join(", ")
+                )));
+            }
+        }
+        if !det.contacts.is_empty() {
+            let c_str: Vec<String> = det
+                .contacts
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{} ({})",
+                        c.name,
+                        c.email
+                            .as_deref()
+                            .or(c.twitter.as_deref())
+                            .or(c.role.as_deref())
+                            .unwrap_or("contact")
+                    )
+                })
+                .collect();
+            lines.push(Line::from(format!("Contacts: {}", c_str.join(", "))));
+        }
+    }
+    if let Some(description) = &opp.description {
+        section(&mut lines, "Job description");
+        push_prose(&mut lines, description, Style::default());
+    }
+    draw_document(f, detail, " Role details ", lines, state.scroll)
 }
 
 fn draw_confirmation(f: &mut Frame, state: &TuiState, decision: Decision, dry_run: bool) -> bool {
@@ -1324,12 +1430,24 @@ fn draw_document(
     }
     let rows = usize::from(bounds.height);
     let last_offset = lines.len().saturating_sub(rows);
+    if last_offset > 0 && area.width >= 36 {
+        let indicator = format!(
+            " {}–{} / {} ",
+            scroll.min(last_offset) + 1,
+            scroll.min(last_offset) + rows,
+            lines.len()
+        );
+        let block =
+            block.title(Line::styled(indicator, Style::default().fg(MUTED)).right_aligned());
+        f.render_widget(block, area);
+    } else {
+        f.render_widget(block, area);
+    }
     let lines: Vec<_> = lines
         .into_iter()
         .skip(scroll.min(last_offset))
         .take(rows)
         .collect();
-    f.render_widget(block, area);
     f.render_widget(Paragraph::new(lines), bounds);
     DocumentViewport {
         last_offset,
@@ -1383,45 +1501,166 @@ fn wrap_document(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> 
     wrapped
 }
 
-fn draw_audit_log(f: &mut Frame, area: Rect, state: &TuiState) {
-    let rows: Vec<Row> = state
-        .audit
-        .iter()
-        .skip(state.scroll)
-        .map(|a| {
-            Row::new(vec![
-                Cell::from(a.created_at.clone()),
-                Cell::from(a.event_kind.clone()),
-                Cell::from(a.opportunity_id.clone().unwrap_or_else(|| "-".to_string())),
-                Cell::from(a.data.clone().unwrap_or_else(|| "-".to_string())),
-            ])
-        })
-        .collect();
-
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(20),
-            Constraint::Length(22),
-            Constraint::Length(16),
-            Constraint::Min(24),
-        ],
-    )
-    .header(
-        Row::new(vec!["Timestamp", "Event", "Opportunity", "Data"])
-            .style(Style::default().fg(SIGNAL).add_modifier(Modifier::BOLD)),
-    )
-    .block(surface(format!(
-        " Audit Log ({} entries, offset {}) ",
-        state.audit.len(),
-        state.scroll
-    )));
-    f.render_widget(table, area);
+fn draw_audit_log(f: &mut Frame, area: Rect, state: &TuiState) -> DocumentViewport {
+    let mut lines = Vec::new();
+    for entry in &state.audit {
+        lines.push(item_title(format!(
+            "{} · {}",
+            entry.created_at, entry.event_kind
+        )));
+        if let Some(id) = &entry.opportunity_id {
+            lines.push(Line::styled(
+                format!("Role ID · {id}"),
+                Style::default().fg(MUTED),
+            ));
+        }
+        if let Some(data) = &entry.data {
+            push_prose(&mut lines, data, Style::default());
+        }
+        lines.push(Line::default());
+    }
+    if lines.is_empty() {
+        lines.push(Line::raw("No activity recorded yet."));
+    }
+    draw_document(f, area, " Recent activity ", lines, state.scroll)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn old_matches_are_ranked_before_limiting_and_stay_selected_on_refresh() {
+        use get_hired_core::types::{Opportunity, OpportunityStage, SourceKind};
+        let db = Database::in_memory().await.unwrap();
+        let mut role = Opportunity::new("Engineer", "Acme", SourceKind::Manual);
+        role.stage = OpportunityStage::Scored;
+        role.remote = Some(true);
+        role.score = Some(0.95);
+        role.description = Some(format!(
+            "{}Final requirement",
+            "Rust rust rust rust rust rust rust rust rust rust\n".repeat(80)
+        ));
+        OpportunityRepo::insert(db.pool(), &role).await.unwrap();
+        for n in 0..51 {
+            let other = Opportunity::new(format!("Role {n}"), "Example", SourceKind::Manual);
+            OpportunityRepo::insert(db.pool(), &other).await.unwrap();
+        }
+        let mut state = TuiState::load(&db, 0.75, false).await.unwrap();
+        state.navigate(Tab::Opportunities);
+        assert_eq!(state.opportunities.len(), 50);
+        assert!(state
+            .opportunities
+            .iter()
+            .all(|row| row.id != role.id.to_string()));
+        state.toggle_matches(&db).await;
+        assert_eq!(state.opportunities.len(), 1);
+        let mut better = Opportunity::new("Architect", "Example", SourceKind::Manual);
+        better.stage = OpportunityStage::Researched;
+        better.score = Some(0.99);
+        OpportunityRepo::insert(db.pool(), &better).await.unwrap();
+        assert!(state.refresh(&db).await);
+        assert_eq!(state.selected_opp, 1);
+        assert_eq!(
+            state.opportunities[state.selected_opp].id,
+            role.id.to_string()
+        );
+
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut render = |state: &TuiState| {
+            terminal
+                .draw(|f| {
+                    let view = draw_ui(f, &AppConfig::default(), state, false).unwrap();
+                    assert!(view.last_offset > 32);
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let first = render(&state);
+        assert!(
+            first.contains("Best matches") && first.contains("95%") && first.contains("Remote")
+        );
+        assert!(first.contains(&role.id.to_string()));
+        state.scroll = usize::MAX;
+        assert!(render(&state).contains("Final requirement"));
+        state.toggle_matches(&db).await;
+        assert_eq!(state.scroll, 0);
+        assert!(!state.matches_only);
+    }
+
+    #[tokio::test]
+    async fn compact_home_and_resize_warning_keep_navigation_visible() {
+        let db = Database::in_memory().await.unwrap();
+        let state = TuiState::load(&db, 0.7, false).await.unwrap();
+        for (width, height) in [(36, 12), (80, 24), (132, 40), (35, 11)] {
+            let mut terminal =
+                Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|f| {
+                    draw_ui(f, &AppConfig::default(), &state, false);
+                })
+                .unwrap();
+            let rows: Vec<_> = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(width as usize)
+                .map(|r| {
+                    r.iter()
+                        .map(|c| c.symbol())
+                        .collect::<String>()
+                        .trim()
+                        .to_owned()
+                })
+                .filter(|line| !line.is_empty())
+                .collect();
+            if width == 35 {
+                assert_eq!(rows, ["Resize to at least 36 × 12.", "Press q to exit."]);
+            } else {
+                assert!(rows.iter().any(|s| s == "In chat, run /profile setup"));
+                assert!(rows.last().unwrap().contains("Esc close"));
+                if width == 36 {
+                    assert_eq!(
+                        rows,
+                        [
+                            "Get Hired  ·  DRY RUN",
+                            "1 Home 2 3 4 5 6 7",
+                            "Next step",
+                            "In chat, run /profile setup",
+                            "2  Roles          0 saved",
+                            "3  Drafts         0 to review",
+                            "4  Applications   0 to review",
+                            "r refresh  p pause/resume",
+                            "Tab views  / find  Esc close"
+                        ]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapping_keeps_mixed_script_graphemes_intact() {
+        for text in [
+            "مهندسبرمجيات",
+            "工程師東京",
+            "e\u{301}👩‍💻🇮🇳界",
+            "Rustالعربية",
+        ] {
+            let lines = wrap_document(vec![Line::raw(text)], 4);
+            assert!(lines.iter().all(|line| line.width() <= 4));
+            assert_eq!(
+                lines.iter().map(ToString::to_string).collect::<String>(),
+                text
+            );
+        }
+    }
 
     #[test]
     fn profile_keeps_role_details_separate_from_awards() {
