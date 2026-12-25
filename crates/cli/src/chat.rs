@@ -20,6 +20,7 @@ use get_hired_llm::faux::FauxProvider;
 use get_hired_llm::provider::{ChatMessage, CompletionRequest, LlmProvider};
 use get_hired_store::repos::{
     ApplicationRepo, DraftRepo, EvidenceRepo, LearningRepo, OpportunityRepo, ProfileRepo,
+    ReviewRepo,
 };
 use get_hired_store::Database;
 
@@ -828,10 +829,9 @@ impl ChatSession {
 
     async fn search_snapshot(&self) -> Result<String> {
         let pool = self.db.pool();
-        let (stages, drafts, applications, paused, recent) = tokio::try_join!(
+        let (stages, counts, paused, recent) = tokio::try_join!(
             OpportunityRepo::count_by_stage(pool),
-            DraftRepo::by_status(pool, DraftStatus::PendingApproval, 1000),
-            ApplicationRepo::by_status(pool, ApplicationStatus::PendingApproval, 1000),
+            ReviewRepo::counts(pool),
             get_hired_store::repos::LearningRepo::state(pool, "service:paused"),
             OpportunityRepo::recent(pool, 3),
         )?;
@@ -852,7 +852,7 @@ impl ChatSession {
             .map_or(0, |p| p.evidence_bank.entries.len());
         let mut snapshot = format!(
             "  Opportunities: {total}\n  Stages: {stage_counts}\n  Pending drafts: {}\n  Pending applications: {}\n  Evidence entries: {evidence}\n  Mode: {mode}\n  Pause setting: {}",
-            drafts.len(), applications.len(),
+            counts.drafts, counts.pending,
             if paused.as_deref() == Some("true") { "paused" } else { "active" },
         );
         if !recent.is_empty() {
@@ -1105,7 +1105,7 @@ impl ChatSession {
                         println!("Needs correction: {errors}");
                     }
                     if metadata.get("__captcha").and_then(|value| value.as_bool()) == Some(true) {
-                        println!("CAPTCHA paused: complete the application in your browser, then record completion with get-hired apply complete {id}.");
+                        println!("CAPTCHA paused: complete the application in your browser, then record completion with get-hired apply complete {id} --receipt NOTE.");
                     }
                 }
             } else {
@@ -1124,7 +1124,27 @@ impl ChatSession {
     }
 
     async fn cmd_drafts(&self, status: Option<&str>) -> Result<()> {
-        let status_filter = status.unwrap_or("pending_approval");
+        let Some(status_filter) = status else {
+            let queue = ReviewRepo::drafts(self.db.pool(), 0).await?;
+            if queue.is_empty() {
+                println!("No drafts awaiting review.");
+                return Ok(());
+            }
+            println!("Outreach drafts awaiting review ({})", queue.len());
+            for item in queue.iter().take(20) {
+                println!(
+                    "  {} | {} · {} | {} · {} | {}",
+                    item.draft.id,
+                    item.company,
+                    item.title,
+                    item.draft.channel,
+                    item.name,
+                    item.draft.subject.as_deref().unwrap_or("(DM)")
+                );
+            }
+            println!("Inspect with /drafts show ID. Open /dashboard → 3 for the full queue.");
+            return Ok(());
+        };
         let draft_status = match status_filter {
             "pending" | "pending_approval" => DraftStatus::PendingApproval,
             "sent" => DraftStatus::Sent,
@@ -1166,7 +1186,23 @@ impl ChatSession {
     }
 
     async fn cmd_apply(&self, status: Option<&str>) -> Result<()> {
-        let status_filter = status.unwrap_or("pending_approval");
+        let Some(status_filter) = status else {
+            let queue = ReviewRepo::applications(self.db.pool(), 0).await?;
+            if queue.is_empty() {
+                println!("No applications awaiting review or input.");
+                return Ok(());
+            }
+            println!("Applications awaiting review or input ({})", queue.len());
+            for item in queue.iter().take(20) {
+                let app = &item.application;
+                println!(
+                    "  {} | {} · {} | {} · {}",
+                    app.id, item.company, item.title, app.platform, app.status
+                );
+            }
+            println!("Inspect with /apply show ID. Open /dashboard → 4 for the full queue.");
+            return Ok(());
+        };
         let app_status = match status_filter {
             "pending" | "pending_approval" => ApplicationStatus::PendingApproval,
             "submitted" => ApplicationStatus::Submitted,

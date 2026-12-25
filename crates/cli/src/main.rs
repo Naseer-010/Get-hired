@@ -35,7 +35,7 @@ use get_hired_sources::{
 };
 use get_hired_store::repos::{
     AnswerBankRepo, ApplicationRepo, AuditRepo, DraftRepo, EvidenceRepo, FollowupRepo,
-    OpportunityRepo, ProfileRepo, SentMessageRepo,
+    OpportunityRepo, ProfileRepo, ReviewRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
@@ -1379,26 +1379,7 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
     let audit = AuditRepo::recent(db.pool(), 5).await?;
     let evidence_count = EvidenceRepo::all(db.pool()).await?.len();
     let profile = ProfileRepo::load(db.pool()).await?;
-    let pending_drafts = DraftRepo::by_status(db.pool(), DraftStatus::PendingApproval, 100)
-        .await?
-        .len();
-    let sent_count = SentMessageRepo::recent(db.pool(), 100).await?.len();
-    let reply_count = SentMessageRepo::count_replies(db.pool()).await?;
-    let scheduled_fu = FollowupRepo::recent(db.pool(), 100)
-        .await?
-        .into_iter()
-        .filter(|f| f.status == "scheduled")
-        .count();
-    let recent_apps = ApplicationRepo::recent(db.pool(), 500).await?;
-    let pending_apps = recent_apps
-        .iter()
-        .filter(|a| a.status == "pending_approval")
-        .count();
-    let paused_apps = recent_apps.iter().filter(|a| a.status == "filling").count();
-    let submitted_apps = recent_apps
-        .iter()
-        .filter(|a| a.status == "submitted")
-        .count();
+    let counts = ReviewRepo::counts(db.pool()).await?;
     let answer_bank_count = AnswerBankRepo::all(db.pool()).await?.len();
 
     println!("\nget-hired Status\n");
@@ -1430,14 +1411,14 @@ async fn cmd_status(config: &AppConfig) -> Result<()> {
     );
     println!(
         "   Outreach:      pending_drafts={} | sent={} | replies={} | followups_queued={}",
-        pending_drafts, sent_count, reply_count, scheduled_fu
+        counts.drafts, counts.sent, counts.replies, counts.scheduled
     );
     println!(
         "   Applications:  total={} | pending={} | paused_or_filling={} | submitted={} | answer_bank={}",
-        recent_apps.len(),
-        pending_apps,
-        paused_apps,
-        submitted_apps,
+        counts.applications,
+        counts.pending,
+        counts.filling,
+        counts.submitted,
         answer_bank_count
     );
     println!(
