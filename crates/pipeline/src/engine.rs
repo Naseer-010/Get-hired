@@ -1453,6 +1453,16 @@ impl Pipeline {
         let opp_id_str = opp.id.to_string();
 
         if outcome.captcha_detected {
+            let mut metadata = app.form_data.clone().unwrap_or_default();
+            metadata["__captcha"] = true.into();
+            ApplicationRepo::update_filled(
+                self.db.pool(),
+                &app_id_str,
+                Some(&metadata),
+                outcome.screenshot_path.as_deref(),
+                ApplicationStatus::Filling,
+            )
+            .await?;
             let _ = AuditRepo::log(
                 self.db.pool(),
                 "captcha_detected",
@@ -1589,6 +1599,19 @@ impl Pipeline {
             OpportunityStage::Completed,
         )
         .await?;
+        if app
+            .form_data
+            .as_ref()
+            .is_some_and(|fields| fields["__captcha"] == true)
+        {
+            get_hired_store::repos::ActionRepo::receipt(
+                self.db.pool(),
+                &format!("app:{app_id}"),
+                &serde_json::json!({"verification": "operator_reported", "submitted_at": now})
+                    .to_string(),
+            )
+            .await?;
+        }
         let _ = AuditRepo::log(
             self.db.pool(),
             "application_manual_completed",
@@ -3499,6 +3522,35 @@ mod tests {
             .unwrap();
         assert_eq!(final_app.status, ApplicationStatus::Submitted);
         assert!(pipeline.mark_application_completed(&app_id).await.is_err());
+
+        let mut challenged = filled_app.clone();
+        challenged.id = Id::new();
+        let id = challenged.id.to_string();
+        ApplicationRepo::save(db.pool(), &challenged).await.unwrap();
+        mock_driver.set_captcha_on_submit(true);
+        let error = pipeline
+            .approve_application(&id, "tester", "cli")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("CAPTCHA"), "{error}");
+        let paused = ApplicationRepo::get_by_id(db.pool(), &id).await.unwrap();
+        assert_eq!(paused.status, ApplicationStatus::Filling);
+        let fields = paused.form_data.unwrap();
+        assert_eq!(fields["__captcha"], true);
+        assert_eq!(
+            fields["__apply_url"],
+            filled_app.form_data.unwrap()["__apply_url"]
+        );
+        assert!(pipeline
+            .approve_application(&id, "tester", "cli")
+            .await
+            .is_err());
+        assert_eq!(mock_driver.submitted_selectors().len(), 2);
+        pipeline.mark_application_completed(&id).await.unwrap();
+        assert!(get_hired_store::repos::ActionRepo::pending(db.pool())
+            .await
+            .unwrap()
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(shot_dir);
         db.close().await;
