@@ -209,6 +209,11 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Use the same delivery policy for status displays and the approval gate.
+    pub fn effective_dry_run(&self, faux: bool) -> bool {
+        faux || self.dry_run || self.safety.dry_run || self.offline_demo()
+    }
+
     pub fn offline_demo(&self) -> bool {
         [&self.drafting_llm, &self.scoring_llm, &self.embedding_llm]
             .iter()
@@ -387,6 +392,20 @@ fn default_data_path(filename: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_delivery_requires_both_dry_run_flags_off() {
+        let mut config = super::AppConfig {
+            dry_run: false,
+            ..Default::default()
+        };
+        assert!(config.effective_dry_run(false));
+        config.safety.dry_run = false;
+        assert!(!config.effective_dry_run(false));
+        assert!(config.effective_dry_run(true));
+        config.apply_cli_overrides(true);
+        assert!(config.effective_dry_run(false));
+    }
+
     use super::*;
 
     #[test]

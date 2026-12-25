@@ -131,7 +131,7 @@ impl ChatSession {
     fn mode_label(&self) -> &'static str {
         if self.offline() {
             "Offline demo"
-        } else if self.config.dry_run || self.config.safety.dry_run {
+        } else if self.config.effective_dry_run(self.faux) {
             "Dry run"
         } else {
             "Live · approvals required"
@@ -771,7 +771,7 @@ impl ChatSession {
     fn cmd_config_info(&self) -> Result<()> {
         println!("\nConfiguration\n");
         println!("  Database: {}", self.config.database_path);
-        println!("  Dry run: {}", self.config.dry_run);
+        println!("  Dry run: {}", self.config.effective_dry_run(self.faux));
         println!(
             "  Telegram: {}",
             if self.config.telegram.enabled {
@@ -835,7 +835,7 @@ impl ChatSession {
             get_hired_store::repos::LearningRepo::state(pool, "service:paused"),
             OpportunityRepo::recent(pool, 3),
         )?;
-        let mode = if self.offline() || self.config.dry_run || self.config.safety.dry_run {
+        let mode = if self.config.effective_dry_run(self.faux) {
             "dry run"
         } else {
             "live, approvals required"
@@ -918,7 +918,7 @@ impl ChatSession {
             "Running pipeline ({}).",
             if faux {
                 "offline faux"
-            } else if config.dry_run {
+            } else if config.effective_dry_run(faux) {
                 "dry-run"
             } else {
                 "live; external actions require approval"

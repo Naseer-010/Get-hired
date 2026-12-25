@@ -35,8 +35,9 @@ use get_hired_outreach::{
     OpportunityScorer, SelectionCoachHook,
 };
 use get_hired_store::repos::{
-    AnswerBankRepo, ApplicationRepo, AuditRepo, ContactRepo, DailyStatsRepo, DossierRepo,
-    DraftRepo, FollowupRepo, OpportunityRepo, PipelineStateRepo, ProfileRepo, SentMessageRepo,
+    AnswerBankRepo, ApplicationRepo, ApplicationReview, AuditRepo, ContactRepo, DailyStatsRepo,
+    DossierRepo, DraftRepo, DraftReview, FollowupRepo, OpportunityRepo, PipelineStateRepo,
+    ProfileRepo, SentMessageRepo,
 };
 use get_hired_store::Database;
 
@@ -1286,6 +1287,31 @@ impl Pipeline {
         approver: &str,
         channel_name: &str,
     ) -> anyhow::Result<String> {
+        self.approve_application_revision(app_id, approver, channel_name, None)
+            .await
+    }
+
+    /// Check the preview against the exact form and role used for submission.
+    pub async fn approve_reviewed_application(
+        &self,
+        review: &ApplicationReview,
+    ) -> anyhow::Result<String> {
+        self.approve_application_revision(
+            &review.application.id,
+            "tui:operator",
+            "tui",
+            Some(review),
+        )
+        .await
+    }
+
+    async fn approve_application_revision(
+        &self,
+        app_id: &str,
+        approver: &str,
+        channel_name: &str,
+        review: Option<&ApplicationReview>,
+    ) -> anyhow::Result<String> {
         let _action = self.action_lock.lock().await;
         anyhow::ensure!(
             !*self.stopping.borrow(),
@@ -1311,6 +1337,15 @@ impl Pipeline {
             OpportunityRepo::get_by_id(self.db.pool(), &app.opportunity_id.to_string()).await?;
         let opp = OpportunityRepo::row_to_domain(&opp_row)?;
 
+        if let Some(review) = review {
+            anyhow::ensure!(
+                ApplicationRepo::row_to_domain(&review.application)? == app
+                    && review.title == opp.title
+                    && review.company == opp.company
+                    && review.url == opp.url,
+                "Application changed. Refresh and review the form again."
+            );
+        }
         self.record_choice(app_id, &app.opportunity_id.to_string(), "approve", None)
             .await?;
         self.execute_approved_application(
@@ -1533,6 +1568,13 @@ impl Pipeline {
     /// Mark a CAPTCHA-paused application as manually submitted by the user.
     pub async fn mark_application_completed(&self, app_id: &str) -> anyhow::Result<()> {
         let app = ApplicationRepo::get_by_id(self.db.pool(), app_id).await?;
+        anyhow::ensure!(
+            !matches!(
+                app.status,
+                ApplicationStatus::Submitted | ApplicationStatus::Skipped
+            ),
+            "Cannot complete a submitted or skipped application"
+        );
         let now = Utc::now().to_rfc3339();
         ApplicationRepo::update_status(
             self.db.pool(),
@@ -2084,7 +2126,13 @@ impl Pipeline {
         approver: &str,
         channel_name: &str,
     ) -> anyhow::Result<String> {
-        self.approve_draft_revision(draft_id, approver, channel_name, None)
+        self.approve_draft_revision(draft_id, approver, channel_name, None, None)
+            .await
+    }
+
+    /// Bind dashboard approval to the message and destination the operator saw.
+    pub async fn approve_reviewed_draft(&self, review: &DraftReview) -> anyhow::Result<String> {
+        self.approve_draft_revision(&review.draft.id, "tui:operator", "tui", None, Some(review))
             .await
     }
 
@@ -2094,6 +2142,7 @@ impl Pipeline {
         approver: &str,
         channel_name: &str,
         expected_revision: Option<&str>,
+        review: Option<&DraftReview>,
     ) -> anyhow::Result<String> {
         let _action = self.action_lock.lock().await;
         anyhow::ensure!(
@@ -2124,6 +2173,17 @@ impl Pipeline {
             .into_iter()
             .find(|c| c.id == draft.contact_id)
             .ok_or_else(|| anyhow::anyhow!("Contact {} not found", draft.contact_id))?;
+        if let Some(review) = review {
+            anyhow::ensure!(
+                draft.channel == MessageChannel::Email
+                    && DraftRepo::row_to_domain(&review.draft)? == draft
+                    && review.destination == contact.email
+                    && review.name == contact.name
+                    && review.title == opp.title
+                    && review.company == opp.company,
+                "Draft or recipient changed. Refresh and review the email again."
+            );
+        }
         let profile = ProfileRepo::load(self.db.pool())
             .await?
             .ok_or_else(|| anyhow::anyhow!("Ingest a profile before approving outreach"))?;
@@ -2157,8 +2217,14 @@ impl Pipeline {
         .await?;
 
         Ok(format!(
-            "Approved & processed {:?} draft for {} ({})",
-            draft.channel, contact.name, opp.company
+            "{} email to {} ({})",
+            if self.dry_run {
+                "Simulated"
+            } else {
+                "Processed"
+            },
+            contact.name,
+            opp.company
         ))
     }
 
@@ -2630,7 +2696,13 @@ impl Pipeline {
                             .split_once(':')
                             .map_or((data, None), |(id, revision)| (id, Some(revision)));
                         match self
-                            .approve_draft_revision(draft_id, &inbound.from, "telegram", revision)
+                            .approve_draft_revision(
+                                draft_id,
+                                &inbound.from,
+                                "telegram",
+                                revision,
+                                None,
+                            )
                             .await
                         {
                             Ok(msg) => self.reply_status(&msg).await,
@@ -3201,6 +3273,17 @@ mod tests {
             .unwrap()
             .to_string();
 
+        let mut preview = get_hired_store::repos::ReviewRepo::drafts(db.pool(), 0)
+            .await
+            .unwrap()
+            .remove(0);
+        let address = preview.destination.take();
+        assert!(pipeline.approve_reviewed_draft(&preview).await.is_err());
+        preview.destination = address;
+        preview.draft.body.push_str("edited");
+        assert!(pipeline.approve_reviewed_draft(&preview).await.is_err());
+        assert!(mock_email.sent_emails().is_empty());
+
         let approval = &cards[0].buttons[0].callback_data;
         assert!(approval.ends_with('l'));
         let simulated_approval = format!("{}d", approval.strip_suffix('l').unwrap());
@@ -3385,6 +3468,16 @@ mod tests {
         let shot = filled_app.screenshot_path.as_deref().unwrap();
         assert!(std::path::Path::new(shot).exists());
 
+        let mut preview = get_hired_store::repos::ReviewRepo::applications(db.pool(), 0)
+            .await
+            .unwrap()
+            .remove(0);
+        preview.application.form_data = Some("{}".into());
+        assert!(pipeline
+            .approve_reviewed_application(&preview)
+            .await
+            .is_err());
+
         // Nothing submitted yet before explicit approval!
         assert!(mock_driver.submitted_selectors().is_empty());
 
@@ -3405,6 +3498,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(final_app.status, ApplicationStatus::Submitted);
+        assert!(pipeline.mark_application_completed(&app_id).await.is_err());
 
         let _ = std::fs::remove_dir_all(shot_dir);
         db.close().await;
