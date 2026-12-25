@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -182,6 +183,8 @@ def npm_package(output, version, platform=None, payload=()):
         "engines": {"node": ">=20"},
         "bin": {"get-hired": "cli.cjs"},
     }
+    if os.environ.get("GITHUB_SHA"):
+        manifest["getHiredCommit"] = os.environ["GITHUB_SHA"]
     if platform:
         manifest.update(os=[platform.npm_os], cpu=["x64"])
         manifest["publishConfig"] = {"access": "public"}
