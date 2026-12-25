@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish both native npm packages and the entry package after a verified push to `master`, with automatic patch numbering.
+
 - Show open reviews before history and add a best-match view, full role details and contextual dashboard previews.
 - Confirm dashboard decisions, check for stale approvals and preserve manual CAPTCHA handoffs.
 - Honor either dry-run setting consistently in the delivery pipeline and status displays.

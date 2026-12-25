@@ -3,7 +3,7 @@
 Install Node.js 20 or newer with npm on x64 Linux with glibc and OpenSSL 3. On Ubuntu 22.04 the OpenSSL package is `libssl3`.
 
 ```sh
-npm install -g get-hired@0.1.2
+npm install -g get-hired@latest
 get-hired --version
 get-hired
 ```

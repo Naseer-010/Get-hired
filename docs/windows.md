@@ -3,7 +3,7 @@
 Install Node.js 20 or newer with npm on Windows x64. Run these commands in PowerShell or Command Prompt.
 
 ```powershell
-npm install -g get-hired@0.1.2
+npm install -g get-hired@latest
 get-hired --version
 get-hired
 ```
@@ -46,5 +46,5 @@ Use the path you configured if the installation used a custom location. Leave th
 
 - **Missing command.** Run `where.exe get-hired`. Add the directory printed by `npm prefix -g` to your user PATH if needed.
 - **PowerShell blocks the script shim.** Use `get-hired.cmd`, which npm generates during installation. In PowerShell that also works for `get-hired.cmd --version`.
-- **Missing native binary.** Use the pinned version above. If npm omits optional dependencies, run `npm install -g --include=optional get-hired@0.1.2`.
+- **Missing native binary.** Use the latest release. If npm omits optional dependencies, run `npm install -g --include=optional get-hired@latest`.
 - **No scheduled work.** Check `/status`, `/continue`, the configured sources and model endpoint, and the current worker process.
