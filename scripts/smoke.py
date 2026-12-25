@@ -7,6 +7,7 @@ from pathlib import Path
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -38,6 +39,9 @@ with tempfile.TemporaryDirectory(prefix='get-hired-smoke-') as directory:
         assert db.execute('SELECT count(*) FROM opportunities').fetchone()[0] == 3
         draft = db.execute("SELECT id FROM drafts WHERE status='pending_approval' LIMIT 1").fetchone()
         assert draft, 'Offline walkthrough must produce a reviewable draft'
+    if sys.platform == 'linux':
+        from dashboard_smoke import check_dashboard
+        check_dashboard(binary, env, database)
     run('drafts', 'approve', draft[0], '--faux')
     with sqlite3.connect(database) as db:
         assert db.execute('SELECT status FROM drafts WHERE id=?', draft).fetchone()[0] == 'pending_approval'
