@@ -41,7 +41,7 @@ url = "2"
 base64 = "0.22"
 
 # Scheduling & Channels
-tokio-cron-scheduler = "0.14"
+tokio-cron-scheduler = "0.15"
 teloxide = { version = "0.17", features = ["macros"] }
 
 # Error handling & Logging
