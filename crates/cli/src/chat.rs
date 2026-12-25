@@ -1515,7 +1515,7 @@ fn nonempty(input: &str) -> Option<&str> {
         Some(input)
     }
 }
-fn visible_application_fields(value: Option<&serde_json::Value>) -> serde_json::Value {
+pub(crate) fn visible_application_fields(value: Option<&serde_json::Value>) -> serde_json::Value {
     let fields = value
         .and_then(|value| value.as_object())
         .map(|fields| {
