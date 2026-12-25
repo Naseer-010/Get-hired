@@ -13,11 +13,11 @@
 Use npm with **Node.js 20+** on **Windows x64** or **Linux x64** (glibc and OpenSSL 3). npm installs the native Rust binary for your system.
 
 ```sh
-npm i -g get-hired@0.1.2
+npm i -g get-hired@latest
 get-hired --version
 ```
 
-Use `0.1.2` on both platforms. This version selects the scoped Windows and Linux binaries. If npm skipped optional dependencies, reinstall with `npm i -g --include=optional get-hired@0.1.2`. If PowerShell blocks the script shim, try `get-hired.cmd --version`.
+If `npm view get-hired dist-tags` still shows `latest` at `0.1.1`, use `npm i -g get-hired@0.1.2` until the next stable release. If npm skipped optional dependencies, reinstall with `npm i -g --include=optional get-hired@latest`. If PowerShell blocks the script shim, try `get-hired.cmd --version`.
 
 [Windows setup](docs/windows.md) · [Linux setup](docs/linux.md) · [Release packages](docs/distribution.md) · [Changelog](CHANGELOG.md)
 

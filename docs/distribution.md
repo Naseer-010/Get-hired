@@ -5,12 +5,12 @@
 Use the same version on Windows and Linux x64.
 
 ```sh
-npm install -g get-hired@0.1.2
+npm install -g get-hired@latest
 get-hired --version
 get-hired
 ```
 
-The `latest` tag currently resolves to 0.1.1. That wrapper expects the unpublished `get-hired-win32-x64` binary, so npm can finish the installation while the command fails to start on Windows. Version 0.1.2 selects the published scoped binaries. If the new command still fails and npm was configured to omit optional dependencies, install again with `npm install -g --include=optional get-hired@0.1.2`.
+The entry package pins matching Windows and Linux binaries. If npm omits optional dependencies, install again with `npm install -g --include=optional get-hired@latest`.
 
 If Windows cannot find the command, use `npm prefix -g` to find the directory containing the npm shim and add that directory to your user PATH. If PowerShell blocks `get-hired.ps1` under your execution policy, run `get-hired.cmd`.
 
@@ -53,34 +53,34 @@ The build writes the standalone executable, a native archive, npm tarball, pip w
 Native Linux archive:
 
 ```sh
-tar xf dist/get-hired-0.1.2-x86_64-unknown-linux-gnu.tar.gz
-./get-hired-0.1.2-x86_64-unknown-linux-gnu/get-hired
+tar xf dist/get-hired-0.1.3-x86_64-unknown-linux-gnu.tar.gz
+./get-hired-0.1.3-x86_64-unknown-linux-gnu/get-hired
 ```
 
 Native Windows archive:
 
 ```powershell
-Expand-Archive .\dist\get-hired-0.1.2-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\get-hired-0.1.2-x86_64-pc-windows-msvc\get-hired.exe
+Expand-Archive .\dist\get-hired-0.1.3-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\get-hired-0.1.3-x86_64-pc-windows-msvc\get-hired.exe
 ```
 
 Use the platform-specific npm tarball for local installs before registry publication:
 
 ```sh
-npm install -g ./dist/nonseer010-get-hired-linux-x64-0.1.2.tgz
+npm install -g ./dist/nonseer010-get-hired-linux-x64-0.1.3.tgz
 get-hired --version
 ```
 
-Use `nonseer010-get-hired-win32-x64-0.1.2.tgz` on Windows.
+Use `nonseer010-get-hired-win32-x64-0.1.3.tgz` on Windows.
 
 For Python, install the wheel that matches your platform, preferably in a virtual environment or through `pipx`:
 
 ```sh
-python3 -m pip install ./dist/get_hired_cli-0.1.2-py3-none-linux_x86_64.whl
+python3 -m pip install ./dist/get_hired_cli-0.1.3-py3-none-linux_x86_64.whl
 get-hired --version
 ```
 
-Windows uses `get_hired_cli-0.1.2-py3-none-win_amd64.whl`. Run `get-hired` in a terminal to open first-run setup.
+Windows uses `get_hired_cli-0.1.3-py3-none-win_amd64.whl`. Run `get-hired` in a terminal to open first-run setup.
 
 ## Optional dependencies
 
@@ -98,21 +98,51 @@ npm exec --yes --package=npm@12 -- python3 scripts/smoke_npm.py --dist dist --ta
 
 On Windows, use `python` and the `x86_64-pc-windows-msvc` target. Run **Verify published npm package** separately to exercise the public registry and its dist-tags.
 
-## Publish when ready
+## Automatic npm releases
 
-The workflow builds downloadable artifacts. Start with a new unpublished workspace version for changed artifacts. Collect both platform tarballs and one copy of the unscoped entry tarball for that same version in `dist/`. npm uses the entry package's optional dependencies to install the matching platform package.
+Every push to `master` starts [Build release packages](../.github/workflows/native-packages.yml). A merge counts as one push even if the branch contains several commits. Documentation-only pushes count too. Pull requests and merge queues run [Verify](../.github/workflows/ci.yml) without publishing. Manual package builds can create a draft GitHub release on a matching tag and cannot publish to npm.
+
+### One-time setup before merging
+
+1. In GitHub, open **Settings → Environments** and create `npm`. Restrict deployments to the **master branch** using selected branches and tags. Leave required reviewers off for unattended releases. Restrict who can merge workflow changes through a branch ruleset.
+2. In npm, open **Settings → Trusted Publisher → GitHub Actions** for each of [get-hired](https://www.npmjs.com/package/get-hired), [@nonseer010/get-hired-linux-x64](https://www.npmjs.com/package/@nonseer010/get-hired-linux-x64) and [@nonseer010/get-hired-win32-x64](https://www.npmjs.com/package/@nonseer010/get-hired-win32-x64).
+3. Use owner `Naseer-010`, repository `Get-hired`, workflow filename `native-packages.yml` and environment `npm`. Allow direct `npm publish` on each. The job exchanges its GitHub identity for short-lived access. No npm token secret is required. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+
+### What runs
+
+1. GitHub queues pushes and runs all four verification jobs for the pushed commit. These cover Rust, the browser sidecar, the container and Windows. A failed job blocks release.
+2. The planner reads the versions of all three packages, including stable version numbers published under a beta tag. It adds one patch to the highest number and uses the workspace version as a minimum. For example, `0.1.2` becomes `0.1.3`, then `0.1.4`. To start a new minor or major line, raise `[workspace.package].version` in `Cargo.toml` to a higher target such as `0.2.0` or `1.0.0`, run `cargo check --workspace` and commit both Cargo files.
+3. Both runners stamp the same number into their temporary Cargo files, build release binaries and test local npm and Python installs. Only the temporary checkouts change. After future patch releases the source version can lag behind npm. The job summary records the version and commit. There is no automated commit, Git tag or GitHub Release.
+4. The publish job checks all three tarballs, publishes Linux and Windows first, verifies their registry integrity, then publishes the wrapper with exact dependencies. Each uses `latest`. Two final jobs install the exact public release on Linux and Windows. These post-publication tests cannot undo a release.
+
+### Testing before a push
+
+From the repository root on Linux, use the checkout binary to avoid running a globally installed copy.
 
 ```sh
-# Use the unpublished version used to build these artifacts.
-release=0.1.3
-npm publish "./dist/nonseer010-get-hired-linux-x64-${release}.tgz" --access public --tag beta
-npm publish "./dist/nonseer010-get-hired-win32-x64-${release}.tgz" --access public --tag beta
-npm publish "./dist/get-hired-${release}.tgz" --tag beta
+cargo build --locked --bin get-hired
+./target/debug/get-hired --version
+python3 scripts/smoke.py
+python3 scripts/test_native_packages.py
+python3 scripts/test_npm_release.py
+python3 scripts/npm_release.py plan "$(git rev-parse HEAD)"
 ```
 
-Run [Verify published npm package](../.github/workflows/npm-registry-smoke.yml) with the exact candidate version. It checks the public global install on Windows and Linux, launches the generated shim, reports the CLI version and runs a dry-run pipeline with sample data. For the already published 0.1.2 candidate, start at this verification step.
+The last command reads public npm metadata and checks ancestry against local Git history. Use a full clone. For an isolated npm install, build the tarballs into a temporary directory and serve them through the test's loopback registry.
 
-After both jobs pass, a maintainer can promote the verified entry package with `npm dist-tag add "get-hired@${release}" latest`. The entry package pins each binary by version, so the platform tags do not determine which binary it installs. Rerun the workflow with `latest` to check the default install and update the install instructions to `npm install -g get-hired`.
+```sh
+out=$(mktemp -d)
+strip -o "$out/get-hired" target/debug/get-hired
+python3 scripts/package_native.py --out "$out" --target x86_64-unknown-linux-gnu --binary "$out/get-hired"
+python3 scripts/package_native.py --out "$out" --npm-meta
+python3 scripts/smoke_npm.py --dist "$out" --target x86_64-unknown-linux-gnu
+```
+
+### Recovery
+
+Use **Actions → Build release packages → Re-run failed jobs** to retry with the original tested artifacts. Publication across three packages is sequential. A retry skips identical published tarballs and stops on conflicting bytes or a newer release. If a later push has already shipped, fix forward on `master`. A partial release can consume a patch number. Never reuse an npm version for different contents. For a failed public install check, inspect `npm view get-hired dist-tags` and run **Verify published npm package** with the exact version or `latest`.
+
+## Other distributions
 
 For PyPI, use the Windows wheel and the workflow's repaired manylinux wheel. The raw `linux_x86_64` wheel is for direct local installation. If building for PyPI locally, create the manylinux wheel with the same command as CI:
 
@@ -124,25 +154,6 @@ auditwheel repair --plat manylinux_2_34_x86_64 --only-plat -w dist dist/*-linux_
 Once the wheels are published, `pip install get-hired-cli` installs the matching build.
 
 
-## GitHub release checklist
+GitHub release drafts and container publishing remain manual. Push a tag matching the committed workspace version, then dispatch **Build release packages** with **draft_release** or **Publish container** for that tag. These actions do not publish npm packages.
 
-1. Bump the workspace to a new unpublished version, commit it and push the matching
-   `vX.Y.Z` tag. The workflows compare that tag with the workspace version.
-2. Configure the trusted publisher for `get-hired`,
-   `@nonseer010/get-hired-linux-x64` and `@nonseer010/get-hired-win32-x64`.
-   Set owner **Naseer-010**, repository **Get-hired** and workflow filename
-   **native-packages.yml** in each package’s settings.
-3. Dispatch **Build release packages** on the tag. Enable **draft_release**
-   for GitHub release assets and **publish_npm** for the npm beta. Both steps
-   wait for the Linux and Windows artifact builds and smoke tests. Use the
-   resulting draft to review notes and assets before publishing it. If an npm
-   publish fails partway, inspect which versions reached the registry before
-   retrying and publish only the missing tested packages.
-4. Run **Verify published npm package** with the exact version. Promote the
-   wrapper only after both jobs pass and verify `latest` again.
-5. To publish a container, dispatch **Publish container** on the same tag.
-   The workflow tests the image before pushing the version tag and `latest`
-   to `ghcr.io/naseer-010/get-hired`. After the first push, review the
-   package’s visibility and make it public for anonymous pulls.
-
-[GitHub Container registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) · [npm trusted publishing guide](https://docs.npmjs.com/trusted-publishers/)
+[GitHub Container registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
