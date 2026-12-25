@@ -332,6 +332,7 @@ pub struct MockBrowserDriver {
     recorded_fills: Arc<StdMutex<Vec<FillAction>>>,
     submitted_selectors: Arc<StdMutex<Vec<String>>>,
     captcha_on_fill: Arc<StdMutex<bool>>,
+    captcha_on_submit: StdMutex<bool>,
 }
 
 impl MockBrowserDriver {
@@ -347,6 +348,10 @@ impl MockBrowserDriver {
     /// Simulate a CAPTCHA appearing during `fill_form`.
     pub fn set_captcha_on_fill(&self, flag: bool) {
         *self.captcha_on_fill.lock().unwrap() = flag;
+    }
+
+    pub fn set_captcha_on_submit(&self, flag: bool) {
+        *self.captcha_on_submit.lock().unwrap() = flag;
     }
 
     pub fn recorded_fills(&self) -> Vec<FillAction> {
@@ -538,10 +543,11 @@ impl BrowserDriver for MockBrowserDriver {
             .unwrap()
             .push(submit_selector.to_string());
         let shot = write_placeholder_png(screenshot_dir, &format!("{}_submitted", app_id)).ok();
+        let captcha = *self.captcha_on_submit.lock().unwrap();
         Ok(SubmitOutcome {
-            submitted: true,
-            confirmation_text: Some("Thank you for applying!".to_string()),
-            captcha_detected: false,
+            submitted: !captcha,
+            confirmation_text: (!captcha).then(|| "Thank you for applying!".to_string()),
+            captcha_detected: captcha,
             screenshot_path: shot,
         })
     }
