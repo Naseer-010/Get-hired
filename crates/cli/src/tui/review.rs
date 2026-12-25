@@ -415,7 +415,7 @@ mod tests {
     #[tokio::test]
     async fn review_identifies_the_recipient_and_restricts_irreversible_keys() {
         let db = Database::in_memory().await.unwrap();
-        let mut state = TuiState::load(&db).await.unwrap();
+        let mut state = TuiState::load(&db, 0.7, false).await.unwrap();
         state.navigate(Tab::DraftsTracking);
         assert!(state.decisions().is_empty());
         state.drafts.push(draft());
@@ -472,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn show_form_answers_and_blockers_without_automation_metadata() {
         let db = Database::in_memory().await.unwrap();
-        let mut state = TuiState::load(&db).await.unwrap();
+        let mut state = TuiState::load(&db, 0.7, false).await.unwrap();
         state.navigate(Tab::Applications);
         state.applications.push(ApplicationReview {
             application: ApplicationRow {

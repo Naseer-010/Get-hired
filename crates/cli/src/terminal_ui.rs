@@ -50,14 +50,6 @@ pub fn write_setup_heading(out: &mut io::Stdout, title: &str) -> io::Result<()> 
     }
 }
 
-pub const WORDMARK: [&str; 5] = [
-    "█▀▀▀ █▀▀▀ ▀█▀   █  █ ▀█▀ █▀▀▄ █▀▀▀ █▀▀▄",
-    "█    █     █    █  █  █  █  █ █    █  █",
-    "█ ▀█ █▀▀   █    █▀▀█  █  █▀█  █▀▀  █  █",
-    "█  █ █     █    █  █  █  █  ▀ █    █  █",
-    "▀▀▀▀ ▀▀▀▀  ▀    ▀  ▀ ▀▀▀ ▀  ▀ ▀▀▀▀ ▀▀▀ ",
-];
-
 const COMMANDS: &[(&str, &str)] = &[
     ("/setup", "Choose what to set up"),
     ("/connect", "Connect Gmail or Telegram"),
@@ -680,10 +672,6 @@ fn wrap_input(input: &[char], cursor: usize, width: usize) -> (Vec<String>, (usi
         caret = (rows.len() - 1, column);
     }
     (rows, caret)
-}
-
-pub fn centered<'a>(lines: Vec<Line<'a>>) -> Paragraph<'a> {
-    Paragraph::new(lines).alignment(Alignment::Center)
 }
 
 pub fn surface(title: impl Into<Line<'static>>) -> Block<'static> {
