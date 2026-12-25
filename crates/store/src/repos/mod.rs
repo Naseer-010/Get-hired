@@ -9,6 +9,7 @@ pub mod followup_repo;
 pub mod opportunity_repo;
 pub mod pipeline_state_repo;
 pub mod profile_repo;
+pub mod review_repo;
 pub mod sent_message_repo;
 pub mod stats_repo;
 
@@ -23,6 +24,7 @@ pub use followup_repo::FollowupRepo;
 pub use opportunity_repo::OpportunityRepo;
 pub use pipeline_state_repo::PipelineStateRepo;
 pub use profile_repo::ProfileRepo;
+pub use review_repo::{ApplicationReview, DraftReview, ReviewCounts, ReviewRepo};
 pub use sent_message_repo::SentMessageRepo;
 pub use stats_repo::DailyStatsRepo;
 
