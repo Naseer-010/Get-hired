@@ -6,7 +6,7 @@
 
 **A self-hosted job search agent for your terminal.** Get Hired checks job boards on a schedule, ranks openings against your résumé, and prepares outreach and applications for review. You can trace a claim in an email back to your experience, edit it, and decide whether to send it. Every email and application needs your approval.
 
-[Install](#install) · [Quick start](#quick-start) · [Model providers](#connect-a-model) · [Review and send](#review-and-send) · [Slash commands](#slash-commands) · [Shell commands](#shell-commands) · [Contribute](#contributing)
+[Install](#install) · [Quick start](#quick-start) · [Model providers](#connect-a-model) · [Dashboard](#dashboard) · [Review and send](#review-and-send) · [Slash commands](#slash-commands) · [Shell commands](#shell-commands) · [Contribute](#contributing)
 
 ## Install
 
@@ -94,6 +94,21 @@ To use a local embedding model instead, select **Local Ollama** in step 4. See [
 
 </details>
 
+## Dashboard
+
+Open `/dashboard` in chat or run `get-hired dashboard` in a terminal. Home shows the next step, the review queue and recent progress. Press **2** to browse recent roles and **m** to switch to your highest-scoring matches. Use **↑/↓** to select a row and **PgUp/PgDn** to read the full description, message or form.
+
+| Key | Action |
+| --- | --- |
+| **1–7**, **Tab**, **Shift+Tab** | Switch views. Press **/** to find a view by name. |
+| **3** | Review drafts with the recipient, role and supporting evidence. Social messages require manual delivery. |
+| **4** | Check application answers, screenshot paths and any missing information. |
+| **a**, **x**, **c** | Request approval, skip an item or record a CAPTCHA handoff you already submitted yourself. Available actions depend on the item. |
+| **y**, **n** or **Esc** | Confirm with **y**. Cancel with **n** or **Esc**. Live approval can send or submit immediately. |
+| **r**, **p**, **Esc** | Refresh saved data, pause or resume background work, or leave the dashboard. |
+
+Use a UTF-8 terminal at least 36 columns by 12 rows. An 80 × 24 window leaves more room for previews. For plain text, including pipes and screen readers, use `get-hired status`, `get-hired drafts list` or `get-hired apply list`. See the [dashboard guide](docs/interactive-cli.md#dashboard-review) for review limits, keyboard navigation and recovery.
+
 ## Review and send
 
 A match can have both an email draft and a job application. Review each separately. In chat, list the items, then substitute the ID from the list.
@@ -134,9 +149,9 @@ Type these **inside Get Hired**. Press **/** or **Ctrl+P** for the picker, **↑
 | `/search` · `/sources` | Find and rank roles, or inspect your configured sources. |
 | `/run [--faux] [--dry-run]` | Run the configured pipeline once. `--faux` selects simulated adapters. `--dry-run` prevents real sends and submissions. |
 | `/dashboard` · `/status` | Explore matches, profile and evidence with keys **1–7**, or check queue counts and delivery mode. |
-| `/drafts [STATUS]` · `/drafts show ID` | List pending drafts by default or inspect one email and its sources. |
+| `/drafts [STATUS]` · `/drafts show ID` | List drafts awaiting review or inspect one email and its sources. |
 | `/drafts edit ID BODY` · `/drafts regenerate ID` | Replace the body yourself or generate a replacement from current evidence. |
-| `/apply [STATUS]` · `/apply show ID` · `/apply prepare ID` | List applications, inspect form details or prepare a fresh review. |
+| `/apply [STATUS]` · `/apply show ID` · `/apply prepare ID` | List forms awaiting review or input, inspect details or prepare a fresh review. |
 | `/approve draft ID` · `/approve application ID` | Authorize the specific reviewed item. In live mode this can send or submit immediately. |
 | `/skip draft ID` · `/skip application ID` | Decline the item. |
 | `/pause` · `/continue` | Suspend or resume background work. |
