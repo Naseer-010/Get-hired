@@ -44,6 +44,7 @@ jobs:
         run: |
           python3 scripts/test_native_packages.py
           python3 scripts/test_npm_release.py
+          bash scripts/test_github_release.sh
           python3 scripts/package_native.py --target x86_64-unknown-linux-gnu --binary target/debug/get-hired
           python3 scripts/package_native.py --npm-meta
           npm exec --yes --package=npm@12 -- python3 scripts/smoke_npm.py --dist dist --target x86_64-unknown-linux-gnu

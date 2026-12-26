@@ -2,32 +2,58 @@ name: Publish container
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: publish-container
+  queue: max
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - name: Build and verify the versioned image
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and verify the released version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          test "$GITHUB_REF" = "refs/tags/v$version"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/tags/v* ]]
+            RELEASE_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/master ]]
+          fi
+          python3 scripts/npm_release.py stamp "$RELEASE_VERSION"
+          tag="v$RELEASE_VERSION"
+          test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker build -t "$image:v$version" .
-          python3 scripts/container_smoke.py --image "$image:v$version"
+          docker build --label "org.opencontainers.image.version=$RELEASE_VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image:$tag" .
+          test "$(docker run --rm --network none "$image:$tag" --version)" = "get-hired $RELEASE_VERSION"
+          python3 scripts/container_smoke.py --image "$image:$tag"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Push to GitHub Container Registry
         env:
-          GHCR_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:v$VERSION"
-          docker tag "$IMAGE:v$VERSION" "$IMAGE:latest"
-          docker push "$IMAGE:latest"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$TAG"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" == "$TAG" ]]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi

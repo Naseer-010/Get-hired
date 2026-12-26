@@ -8,12 +8,15 @@ import re
 import subprocess
 import tarfile
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 
 from package_native import NAME, PLATFORMS, ROOT, release_version
 
 REGISTRY = "https://registry.npmjs.org"
+VERIFY_TIMEOUT = 600  # Allow for asynchronous npm processing and cached metadata.
+POLL_INTERVAL = 15
 TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
 PACKAGES = {PLATFORMS[target].npm_name: target for target in TARGETS}
 PACKAGES[NAME] = TARGETS[0]  # Publish the wrapper last.
@@ -61,6 +64,37 @@ def integrity(path):
     return "sha512-" + base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
 
 
+def wait_for_publication(name, version, digest):
+    """Poll public metadata after npm accepts an upload. Never retry the upload."""
+    deadline = time.monotonic() + VERIFY_TIMEOUT
+    while True:
+        try:
+            record = versions(name).get(version)
+        except HTTPError as error:
+            if error.code not in (404, 408, 429, 500, 502, 503, 504):
+                raise
+            reason = f"HTTP {error.code}"
+        except (URLError, TimeoutError, ConnectionError) as error:
+            reason = str(error) or type(error).__name__
+        else:
+            if record is not None:
+                if record["dist"]["integrity"] != digest:
+                    raise ValueError(f"Integrity mismatch for {name}@{version} on npm")
+                print(f"Verified {name}@{version} on npm", flush=True)
+                return
+            reason = "version not yet visible"
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(
+                f"npm accepted {name}@{version} but verification timed out after "
+                f"{VERIFY_TIMEOUT}s ({reason}). Check npm and re-run failed jobs "
+                "with the original artifacts once the version is visible."
+            )
+        print(f"Waiting for {name}@{version} on npm ({reason}, {remaining:.0f}s left)", flush=True)
+        time.sleep(min(POLL_INTERVAL, remaining))
+
+
 def publish(directory, version, commit):
     number(version)
     pending = []
@@ -87,13 +121,7 @@ def publish(directory, version, commit):
     for name, path, digest in pending:
         subprocess.run(["npm", "publish", str(path.resolve()), "--access", "public",
                         "--tag", "latest", "--ignore-scripts", "--registry", REGISTRY], check=True)
-        for _ in range(12):
-            record = versions(name).get(version)
-            if record and record["dist"]["integrity"] == digest:
-                break
-            time.sleep(5)
-        else:
-            raise RuntimeError(f"Could not verify {name}@{version} on npm")
+        wait_for_publication(name, version, digest)
 
 
 if __name__ == "__main__":

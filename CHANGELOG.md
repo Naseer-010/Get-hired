@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Publish verified Linux and Windows downloads, checksums and a matching Docker image after both public npm install checks pass.
+- Wait for npm to finish processing uploads before checking their integrity.
+
+## 0.1.3
+
 - Publish both native npm packages and the entry package after a verified push to `master`, with automatic patch numbering.
 
 - Show open reviews before history and add a best-match view, full role details and contextual dashboard previews.
