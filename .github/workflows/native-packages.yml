@@ -141,7 +141,7 @@ jobs:
         with:
           node-version: "26"
           package-manager-cache: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: get-hired-*
           path: release-builds
@@ -209,7 +209,7 @@ jobs:
             git merge-base --is-ancestor "$commit" origin/master
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.restore_run || github.run_id }}
