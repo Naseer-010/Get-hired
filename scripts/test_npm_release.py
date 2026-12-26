@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import npm_release as release
 from package_native import PLATFORMS, npm_package
@@ -32,6 +33,37 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('name = "get-hired-cli"\nversion = "1.2.3"', lock)
             release.stamp(release.release_version(), root)
             self.assertEqual((root / "Cargo.lock").read_text(), (release.ROOT / "Cargo.lock").read_text())
+
+    @patch.object(release, "time")
+    @patch.object(release, "versions")
+    def test_waits_for_delayed_registry_and_retries_transient_reads(self, versions, clock):
+        clock.monotonic.side_effect = [0, 0, 15, 30, 45, 60, 75, 90]
+        versions.side_effect = [
+            {}, {}, {}, {}, {}, TimeoutError(), HTTPError("npm", 503, "busy", {}, None),
+            {"0.1.3": {"dist": {"integrity": "expected"}}},
+        ]
+        release.wait_for_publication("get-hired", "0.1.3", "expected")
+        self.assertGreater(sum(call.args[0] for call in clock.sleep.call_args_list), 60)
+
+    @patch.object(release.time, "sleep")
+    @patch.object(release, "versions")
+    def test_verification_stops_on_mismatch_or_denied_access(self, versions, sleep):
+        versions.return_value = {"0.1.3": {"dist": {"integrity": "different"}}}
+        with self.assertRaisesRegex(ValueError, "Integrity mismatch"):
+            release.wait_for_publication("get-hired", "0.1.3", "expected")
+        versions.side_effect = HTTPError("npm", 403, "denied", {}, None)
+        with self.assertRaises(HTTPError):
+            release.wait_for_publication("get-hired", "0.1.3", "expected")
+        sleep.assert_not_called()
+
+    @patch.object(release, "time")
+    @patch.object(release, "versions", return_value={})
+    def test_verification_timeout_with_final_check(self, versions, clock):
+        clock.monotonic.side_effect = [0, release.VERIFY_TIMEOUT - 2, release.VERIFY_TIMEOUT]
+        with self.assertRaisesRegex(RuntimeError, "get-hired@0.1.3.*timed out"):
+            release.wait_for_publication("get-hired", "0.1.3", "expected")
+        clock.sleep.assert_called_once_with(2)
+        self.assertEqual(versions.call_count, 2)
 
     @patch.dict(os.environ, GITHUB_SHA="abc")
     def test_publish_order_retry_and_conflicts(self):
