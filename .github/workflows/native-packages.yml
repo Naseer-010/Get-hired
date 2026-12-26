@@ -119,7 +119,7 @@ jobs:
           python -m venv "$smoke_dir/python"
           "$bin/python" -m pip install --no-index --no-deps "${wheel[0]}"
           "$bin/get-hired" --version
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: get-hired-${{ matrix.target }}
           path: dist/*
