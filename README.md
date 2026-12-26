@@ -17,7 +17,13 @@ npm i -g get-hired@latest
 get-hired --version
 ```
 
-If `npm view get-hired dist-tags` still shows `latest` at `0.1.1`, use `npm i -g get-hired@0.1.2` until the next stable release. If npm skipped optional dependencies, reinstall with `npm i -g --include=optional get-hired@latest`. If PowerShell blocks the script shim, try `get-hired.cmd --version`.
+If npm skipped optional dependencies, reinstall with `npm i -g --include=optional get-hired@latest`. If PowerShell blocks the script shim, try `get-hired.cmd --version`.
+
+You can also download a [standalone Linux or Windows build](https://github.com/Naseer-010/Get-hired/releases/latest) with its SHA-256 checksum, or run the [container image](https://github.com/Naseer-010/Get-hired/pkgs/container/get-hired) on Linux x64.
+
+```sh
+docker run --rm ghcr.io/naseer-010/get-hired:latest --version
+```
 
 [Windows setup](docs/windows.md) · [Linux setup](docs/linux.md) · [Release packages](docs/distribution.md) · [Changelog](CHANGELOG.md)
 
