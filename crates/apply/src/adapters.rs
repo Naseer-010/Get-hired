@@ -1,4 +1,4 @@
-//! ATS platform adapters: Greenhouse, Lever, and Ashby.
+//! ATS platform adapters: Greenhouse, Lever, Ashby, and Workable.
 
 use serde_json::Value;
 
@@ -42,7 +42,7 @@ struct AdapterTarget {
     default_submit: &'static str,
 }
 
-/// Shared implementation helper used by Greenhouse, Lever, and Ashby adapters.
+/// Shared implementation helper used by Greenhouse, Lever, Ashby, and Workable adapters.
 async fn build_standard_plan(
     target: AdapterTarget,
     snapshot: &PageSnapshot,
@@ -185,6 +185,44 @@ impl AtsAdapter for AshbyAdapter {
     }
 }
 
+/// Workable job-board application adapter (`apply.workable.com`, `*.workable.com`).
+pub struct WorkableAdapter;
+
+#[async_trait::async_trait]
+impl AtsAdapter for WorkableAdapter {
+    fn platform(&self) -> SourceKind {
+        SourceKind::Workable
+    }
+
+    fn matches_url(&self, url: &str) -> bool {
+        host_matches(url, "workable.com")
+    }
+
+    async fn prepare_fill_plan(
+        &self,
+        snapshot: &PageSnapshot,
+        profile: &UserProfile,
+        saved_answers: &[AnswerBankRow],
+        dossier: Option<&Dossier>,
+        opp: &Opportunity,
+        llm: &dyn LlmProvider,
+    ) -> anyhow::Result<FillPlan> {
+        build_standard_plan(
+            AdapterTarget {
+                platform: SourceKind::Workable,
+                default_submit: "button[data-ui=\"application-form-submit\"]",
+            },
+            snapshot,
+            profile,
+            saved_answers,
+            dossier,
+            opp,
+            llm,
+        )
+        .await
+    }
+}
+
 fn host_matches(value: &str, domain: &str) -> bool {
     url::Url::parse(value).ok().is_some_and(|u| {
         u.scheme() == "https"
@@ -199,6 +237,7 @@ pub fn select_adapter(source: &SourceKind, url: &str) -> Option<Box<dyn AtsAdapt
         Box::new(GreenhouseAdapter),
         Box::new(LeverAdapter),
         Box::new(AshbyAdapter),
+        Box::new(WorkableAdapter),
     ];
 
     // Source labels are untrusted; a supported ATS host must be present in the URL.
@@ -213,7 +252,7 @@ pub fn apply_form_url(platform: &SourceKind, url: &str) -> String {
         return url.to_string();
     };
     let suffix = match platform {
-        SourceKind::Lever => "/apply",
+        SourceKind::Lever | SourceKind::Workable => "/apply",
         SourceKind::Ashby => "/application",
         _ => return url.to_string(),
     };
@@ -242,12 +281,41 @@ mod tests {
         assert!(
             select_adapter(&SourceKind::Ashby, "http://jobs.ashbyhq.com/company/job").is_none()
         );
+        assert!(select_adapter(
+            &SourceKind::Workable,
+            "https://workable.com.attacker.test/acme/j/SC01"
+        )
+        .is_none());
+        assert!(select_adapter(
+            &SourceKind::Workable,
+            "https://example.com/workable.com/j/SC01"
+        )
+        .is_none());
+        assert!(select_adapter(
+            &SourceKind::Workable,
+            "http://apply.workable.com/acme/j/SC01"
+        )
+        .is_none());
         assert_eq!(
             apply_form_url(
                 &SourceKind::Lever,
                 "https://jobs.lever.co/company/123?source=feed"
             ),
             "https://jobs.lever.co/company/123/apply?source=feed"
+        );
+        assert_eq!(
+            apply_form_url(
+                &SourceKind::Workable,
+                "https://apply.workable.com/acme/j/SC01/?source=widget"
+            ),
+            "https://apply.workable.com/acme/j/SC01/apply?source=widget"
+        );
+        assert_eq!(
+            apply_form_url(
+                &SourceKind::Workable,
+                "https://apply.workable.com/acme/j/SC01/apply"
+            ),
+            "https://apply.workable.com/acme/j/SC01/apply"
         );
     }
 
@@ -298,5 +366,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ashby_plan.actions.len(), 3);
+
+        let workable_opp = Opportunity::new("Platform Engineer", "Acme Labs", SourceKind::Workable);
+        let workable_snap = MockBrowserDriver::default_snapshot_for_url(
+            "https://apply.workable.com/acme/j/SC01/apply",
+        );
+        let workable_adapter = select_adapter(&SourceKind::Workable, &workable_snap.url).unwrap();
+        assert_eq!(workable_adapter.platform(), SourceKind::Workable);
+        assert!(
+            select_adapter(&SourceKind::Workable, "https://acme.workable.com/j/SC01").is_some()
+        );
+        let workable_plan = workable_adapter
+            .prepare_fill_plan(&workable_snap, &profile, &[], None, &workable_opp, &llm)
+            .await
+            .unwrap();
+        assert_eq!(workable_plan.platform, SourceKind::Workable);
+        assert_eq!(workable_plan.actions.len(), 3);
+        assert_eq!(
+            workable_plan.submit_selector,
+            "button[data-ui=\"application-form-submit\"]"
+        );
+        assert!(workable_plan.missing_questions.is_empty());
     }
 }

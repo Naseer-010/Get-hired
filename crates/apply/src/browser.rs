@@ -362,7 +362,7 @@ impl MockBrowserDriver {
         self.submitted_selectors.lock().unwrap().clone()
     }
 
-    /// Build a realistic default ATS form snapshot matching Greenhouse/Lever/Ashby URLs.
+    /// Build a realistic default ATS form snapshot matching Greenhouse/Lever/Ashby/Workable URLs.
     pub fn default_snapshot_for_url(url: &str) -> PageSnapshot {
         if url.contains("lever.co") {
             PageSnapshot {
@@ -435,6 +435,52 @@ impl MockBrowserDriver {
                     },
                 ],
                 submit_selector: Some("button[type=\"submit\"]".to_string()),
+                captcha_detected: false,
+                screenshot_path: None,
+            }
+        } else if url.contains("workable.com") {
+            PageSnapshot {
+                url: url.to_string(),
+                title: "Apply - Workable".to_string(),
+                fields: vec![
+                    FormFieldSnapshot {
+                        selector: "input[name=\"firstname\"]".to_string(),
+                        label: "First name".to_string(),
+                        name: Some("firstname".to_string()),
+                        field_type: "text".to_string(),
+                        required: true,
+                        options: vec![],
+                        current_value: None,
+                    },
+                    FormFieldSnapshot {
+                        selector: "input[name=\"lastname\"]".to_string(),
+                        label: "Last name".to_string(),
+                        name: Some("lastname".to_string()),
+                        field_type: "text".to_string(),
+                        required: true,
+                        options: vec![],
+                        current_value: None,
+                    },
+                    FormFieldSnapshot {
+                        selector: "input[name=\"email\"]".to_string(),
+                        label: "Email".to_string(),
+                        name: Some("email".to_string()),
+                        field_type: "email".to_string(),
+                        required: true,
+                        options: vec![],
+                        current_value: None,
+                    },
+                    FormFieldSnapshot {
+                        selector: "input[name=\"phone\"]".to_string(),
+                        label: "Phone".to_string(),
+                        name: Some("phone".to_string()),
+                        field_type: "tel".to_string(),
+                        required: false,
+                        options: vec![],
+                        current_value: None,
+                    },
+                ],
+                submit_selector: Some("button[data-ui=\"application-form-submit\"]".to_string()),
                 captcha_detected: false,
                 screenshot_path: None,
             }

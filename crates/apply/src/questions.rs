@@ -103,9 +103,12 @@ pub fn match_standard_profile_field(
 
     let (first_name, last_name) = split_name(&profile.name);
 
-    let val = if hay.contains("first name") || hay.contains("first_name") || hay == "firstname" {
+    let val = if hay.contains("first name")
+        || hay.contains("first_name")
+        || hay.contains("firstname")
+    {
         Some(first_name)
-    } else if hay.contains("last name") || hay.contains("last_name") || hay == "lastname" {
+    } else if hay.contains("last name") || hay.contains("last_name") || hay.contains("lastname") {
         Some(last_name)
     } else if hay.contains("full name")
         || hay.trim() == "name"
