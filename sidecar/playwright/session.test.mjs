@@ -165,3 +165,44 @@ test('prepares and submits a Workable-style form across sidecar restart', {timeo
     fs.rmSync(directory,{recursive:true,force:true});
   }
 });
+
+test('prioritizes Workable submit button over earlier submit buttons in multi-form DOM', {timeout:120000}, async () => {
+  let otherSubmissions = 0;
+  let appSubmissions = 0;
+  const server = createServer((req,res) => {
+    res.setHeader('Content-Type','text/html');
+    if (req.url.startsWith('/search')) {otherSubmissions++;res.end('<h1>Search results</h1>');return;}
+    if (req.url.startsWith('/submitted')) {appSubmissions++;res.end('<h1>Thank you for applying!</h1>');return;}
+    res.end(
+      '<form action="/search"><label for="q">Search</label><input id="q" name="q" type="search"><button id="search-submit" type="submit">Search</button></form>'
+      + '<form action="/submitted"><label for="fn">First name</label><input id="fn" name="firstname" required><label for="ln">Last name</label><input id="ln" name="lastname" required><label for="em">Email</label><input id="em" name="email" type="email" required><button type="submit" data-ui="application-form-submit">Submit application</button></form>'
+    );
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const url = `http://127.0.0.1:${server.address().port}/acme/j/SC02/apply`;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'get-hired-workable-multi-'));
+  const client = sidecar();
+  const common = {screenshot_dir:directory,headless:true};
+  try {
+    const opened = await client.call({...common,op:'open',url,app_id:'workable-multi'});
+    assert.equal(opened.ok,true,opened.error);
+    assert.equal(opened.submit_selector,'button[data-ui="application-form-submit"]');
+    const filled = await client.call({...common,op:'fill',app_id:'workable-multi',actions:[
+      {selector:'#fn',kind:'text',value:'Ada'},
+      {selector:'#ln',kind:'text',value:'Lovelace'},
+      {selector:'#em',kind:'text',value:'ada@example.com'},
+    ]});
+    assert.equal(filled.ok,true,filled.error);
+    assert.deepEqual(filled.errors,[]);
+    assert.ok(filled.review_token);
+    const submitted = await client.call({...common,op:'submit',app_id:'workable-multi',review_token:filled.review_token,submit_selector:opened.submit_selector});
+    assert.equal(submitted.ok,true,submitted.error);
+    assert.equal(submitted.submitted,true,submitted.confirmation_text);
+    assert.equal(otherSubmissions,0,'Earlier generic submit button must not be clicked');
+    assert.equal(appSubmissions,1,'Workable application form must be submitted');
+  } finally {
+    await client.close().catch(() => client.child.kill());
+    server.close();
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+});

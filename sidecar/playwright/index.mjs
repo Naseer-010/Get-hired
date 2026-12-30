@@ -71,7 +71,8 @@ async function snapshot(p) {
         current_value: ['checkbox','radio'].includes(type) ? String(el.checked) :
           type === 'file' ? Array.from(el.files || []).map(f => f.name).join(',') : el.value || null});
     });
-    const submit = document.querySelector('button[data-ui="application-form-submit"],button[type="submit"],input[type="submit"],#submit_app,.postings-btn-submit');
+    const submit = document.querySelector('button[data-ui="application-form-submit"]')
+      || document.querySelector('button[type="submit"],input[type="submit"],#submit_app,.postings-btn-submit');
     const submit_selector = !submit ? null
       : submit.id ? `#${CSS.escape(submit.id)}`
       : submit.getAttribute('data-ui') === 'application-form-submit' ? 'button[data-ui="application-form-submit"]'

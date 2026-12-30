@@ -60,7 +60,7 @@ impl OpportunityRepo {
         } else {
             // Inspect the authority, not an arbitrary URL substring, before applying LIMIT.
             // Thus unsupported sites and lookalike domains cannot monopolize this queue.
-            "WITH ats AS (SELECT o.*,lower(substr(o.url,9,instr(substr(o.url,9)||'/', '/')-1)) AS authority FROM opportunities o WHERE lower(substr(o.url,1,8))='https://') SELECT o.* FROM ats o WHERE o.score>=? AND o.stage NOT IN ('skipped','failed') AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.opportunity_id=o.id) AND NOT EXISTS(SELECT 1 FROM pipeline_state p WHERE p.opportunity_id=o.id AND p.next_retry_at IS NOT NULL AND datetime(p.next_retry_at)>datetime('now')) AND (o.authority IN ('greenhouse.io','lever.co','ashbyhq.com') OR o.authority GLOB '*.greenhouse.io' OR o.authority GLOB '*.lever.co' OR o.authority GLOB '*.ashbyhq.com') ORDER BY o.score DESC,o.created_at ASC LIMIT ?"
+            "WITH ats AS (SELECT o.*,lower(substr(o.url,9,instr(substr(o.url,9)||'/', '/')-1)) AS authority FROM opportunities o WHERE lower(substr(o.url,1,8))='https://') SELECT o.* FROM ats o WHERE o.score>=? AND o.stage NOT IN ('skipped','failed') AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.opportunity_id=o.id) AND NOT EXISTS(SELECT 1 FROM pipeline_state p WHERE p.opportunity_id=o.id AND p.next_retry_at IS NOT NULL AND datetime(p.next_retry_at)>datetime('now')) AND (o.authority IN ('greenhouse.io','lever.co','ashbyhq.com','workable.com') OR o.authority GLOB '*.greenhouse.io' OR o.authority GLOB '*.lever.co' OR o.authority GLOB '*.ashbyhq.com' OR o.authority GLOB '*.workable.com') ORDER BY o.score DESC,o.created_at ASC LIMIT ?"
         };
         Ok(sqlx::query_as(query)
             .bind(threshold)
@@ -707,6 +707,53 @@ mod ready_queue_tests {
             .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, valid_id);
+    }
+
+    #[tokio::test]
+    async fn workable_urls_are_admitted_to_application_queue_while_spoofs_are_rejected() {
+        let db = Database::in_memory().await.unwrap();
+        let mut expected_ids = Vec::new();
+        for (company, url, score, expected) in [
+            (
+                "Spoofed Workable",
+                "https://apply.workable.com.evil.test/acme/j/SC01/",
+                0.99,
+                false,
+            ),
+            (
+                "Path spoof Workable",
+                "https://evil.test/apply.workable.com/acme/j/SC01/",
+                0.98,
+                false,
+            ),
+            (
+                "Insecure Workable",
+                "http://apply.workable.com/acme/j/SC01/",
+                0.97,
+                false,
+            ),
+            (
+                "Workable Subdomain",
+                "https://apply.workable.com/acme/j/SC01/",
+                0.90,
+                true,
+            ),
+            ("Workable Apex", "https://workable.com/j/SC02/", 0.85, true),
+        ] {
+            let mut opp = Opportunity::new("Engineer", company, SourceKind::Workable);
+            opp.url = Some(url.into());
+            opp.score = Some(score);
+            opp.stage = OpportunityStage::Scored;
+            OpportunityRepo::insert(db.pool(), &opp).await.unwrap();
+            if expected {
+                expected_ids.push(opp.id.to_string());
+            }
+        }
+        let rows = OpportunityRepo::workflow_candidates(db.pool(), 0.7, 10, false)
+            .await
+            .unwrap();
+        let got_ids: Vec<String> = rows.into_iter().map(|r| r.id).collect();
+        assert_eq!(got_ids, expected_ids);
     }
 
     #[tokio::test]
