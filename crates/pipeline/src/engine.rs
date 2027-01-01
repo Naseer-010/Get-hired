@@ -1,6 +1,6 @@
 //! Durable state-machine pipeline engine for Discovery, Scoring, Dossier Research,
 //! Drafting + Verification, Approval Gate, Gmail Sending, Reply Tracking, Follow-ups,
-//! and Headless ATS Job Applications (Greenhouse, Lever, Ashby).
+//! and Headless ATS Job Applications (Greenhouse, Lever, Ashby, Workable).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -952,7 +952,7 @@ impl Pipeline {
         }
     }
 
-    /// Fill ATS application forms (Greenhouse, Lever, Ashby) for high-scoring/researched
+    /// Fill ATS application forms (Greenhouse, Lever, Ashby, Workable) for high-scoring/researched
     /// opportunities, take a filled screenshot, handle CAPTCHAs or missing Answer Bank items,
     /// and send Telegram approval cards before submitting.
     async fn stage_apply(

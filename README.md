@@ -128,7 +128,7 @@ A match can have both an email draft and a job application. Review each separate
 
 - **Gmail** — Create a Google Desktop OAuth client with Gmail API access. Enter `/connect gmail`, supply the client details and sender address, then complete browser consent. Verify with `get-hired gmail test`. Replies stop scheduled follow-ups. [Gmail guide](docs/interactive-cli.md#gmail-linking)
 - **Telegram** — Create a bot with [BotFather](https://t.me/BotFather), use `/connect telegram` and open the private pairing link. Press **Start** and check `/links`. Leave the worker running to receive review cards. [Telegram guide](docs/interactive-cli.md#telegram-linking)
-- **Browser forms** — [Install the Playwright bridge and Chromium](docs/distribution.md#optional-dependencies). Set `apply.sidecar_script` to the absolute path of `index.mjs`, set your profile’s `resume_path`, then run `get-hired settings set apply.enabled true`. Greenhouse, Lever and Ashby forms may need your input. Preparation can upload a résumé before submission approval, even in a dry run.
+- **Browser forms** — [Install the Playwright bridge and Chromium](docs/distribution.md#optional-dependencies). Set `apply.sidecar_script` to the absolute path of `index.mjs`, set your profile’s `resume_path`, then run `get-hired settings set apply.enabled true`. Greenhouse, Lever, Ashby and Workable forms may need your input. Preparation can upload a résumé before submission approval, even in a dry run.
 
 If delivery is uncertain, check Gmail and `get-hired actions list` before retrying. [Review and delivery recovery](docs/operations.md#review-and-delivery-recovery)
 

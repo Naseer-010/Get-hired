@@ -75,7 +75,7 @@ impl Default for McpConfig {
     }
 }
 
-/// Configuration for automated ATS application form-filling (Greenhouse, Lever, Ashby).
+/// Configuration for automated ATS application form-filling (Greenhouse, Lever, Ashby, Workable).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApplyConfig {
